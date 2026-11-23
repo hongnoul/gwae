@@ -130,6 +130,7 @@ pub(crate) fn draw_dir_picker(
     let mut edge = |x: usize, y: usize, ch: char| {
         if let Some(c) = out.get_mut(y * cols as usize + x) {
             c.ch = ch;
+            c.combining = gwae_term::NO_COMBINING;
             c.style.fg = pal.accent;
             c.style.bg = pal.surface;
             c.width = 1;
@@ -169,6 +170,7 @@ pub(crate) fn draw_dir_picker(
             }
             if let Some(c) = out.get_mut(row * cols as usize + col + i) {
                 c.ch = ch;
+                c.combining = gwae_term::NO_COMBINING;
                 c.style.fg = fg;
                 c.style.bg = bg;
                 c.style.bold = bold;
@@ -216,6 +218,7 @@ pub(crate) fn draw_dir_picker(
             for x in 1..bw - 1 {
                 if let Some(cell) = out.get_mut(y * cols as usize + ox + x) {
                     cell.ch = ' ';
+                    cell.combining = gwae_term::NO_COMBINING;
                     cell.style.bg = bg;
                     cell.style.fg = fg;
                     cell.width = 1;
@@ -406,6 +409,7 @@ pub(crate) fn draw_harness_picker(
     let mut edge = |x: usize, y: usize, ch: char| {
         if let Some(c) = out.get_mut(y * cols as usize + x) {
             c.ch = ch;
+            c.combining = gwae_term::NO_COMBINING;
             c.style.fg = pal.accent;
             c.style.bg = pal.surface;
             c.width = 1;
@@ -442,6 +446,7 @@ pub(crate) fn draw_harness_picker(
             }
             if let Some(c) = out.get_mut(row * cols as usize + col + i) {
                 c.ch = ch;
+                c.combining = gwae_term::NO_COMBINING;
                 c.style.fg = fg;
                 c.style.bg = bg;
                 c.style.bold = bold;
@@ -489,6 +494,7 @@ pub(crate) fn draw_harness_picker(
             for x in 1..bw - 1 {
                 if let Some(cell) = out.get_mut(yy * cols as usize + ox + x) {
                     cell.ch = ' ';
+                    cell.combining = gwae_term::NO_COMBINING;
                     cell.style.bg = bg;
                     cell.style.fg = fg;
                     cell.width = 1;
@@ -582,6 +588,7 @@ pub(crate) fn draw_quit_confirm(
     let mut edge = |x: usize, y: usize, ch: char| {
         if let Some(c) = out.get_mut(y * cols as usize + x) {
             c.ch = ch;
+            c.combining = gwae_term::NO_COMBINING;
             c.style.fg = pal.failed;
             c.style.bg = pal.surface;
             c.width = 1;
@@ -609,6 +616,7 @@ pub(crate) fn draw_quit_confirm(
             }
             if let Some(c) = out.get_mut(row * cols as usize + tx + i) {
                 c.ch = *ch;
+                c.combining = gwae_term::NO_COMBINING;
                 c.style.fg = fg;
                 c.style.bg = pal.surface;
                 c.style.bold = bold;

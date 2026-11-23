@@ -766,6 +766,11 @@ fn put_frame_cell(out: &mut [Cell], idx: usize, ch: char, color: CColor, bold: b
     }
     let cell = &mut out[idx];
     cell.ch = ch;
+    // The frame glyph replaces the whole grapheme. Keeping the old cell's
+    // combining marks (Kitty image placeholders carry row/column/id
+    // diacritics) stacks them onto `│`, which painted a column of stray
+    // accents down the left frame of a clipped image pane.
+    cell.combining = gwae_term::NO_COMBINING;
     cell.width = 1;
     cell.style.fg = color;
     cell.style.bg = CColor::Default;
@@ -992,6 +997,22 @@ pub(crate) mod tests {
     use gwae_layout::{Action, FollowScroll, Layout, PaneId, Viewport};
     use gwae_term::{CColor, Cell, Vt100Grid};
     use std::collections::{HashMap, HashSet};
+
+    #[test]
+    fn frame_glyph_drops_image_placeholder_diacritics() {
+        // A Kitty placeholder cell under a frame edge carries row/col/id
+        // diacritics. The frame glyph must replace the whole grapheme, or
+        // the host stacks those marks on `│` and the left edge of a
+        // clipped image pane shows a column of stray accents.
+        let mut out = vec![Cell::default(); 1];
+        out[0].ch = crate::graphics_host::PLACEHOLDER;
+        out[0].combining[0] = '\u{0363}';
+        out[0].combining[1] = '\u{0305}';
+        out[0].combining[2] = '\u{0305}';
+        put_frame_cell(&mut out, 0, '│', CColor::Default, false);
+        assert_eq!(out[0].ch, '│');
+        assert_eq!(out[0].combining, gwae_term::NO_COMBINING);
+    }
 
     /// A palette with a distinctive accent and RGB status tints. Render
     /// tests assert on the accent to prove focus chrome is drawn and on

@@ -119,6 +119,7 @@ pub(crate) fn stamp_dev_badge(out: &mut [Cell], cols: u16, rect: super::Rect, pa
         let idx = y * cols as usize + start + i;
         let Some(c) = out.get_mut(idx) else { continue };
         c.ch = ch;
+        c.combining = gwae_term::NO_COMBINING;
         c.style.fg = pal.accent;
         c.style.bold = true;
     }
@@ -151,6 +152,7 @@ pub(crate) fn stamp_build_pill(
         let idx = y * cols as usize + start + i;
         let Some(c) = out.get_mut(idx) else { continue };
         c.ch = ch;
+        c.combining = gwae_term::NO_COMBINING;
         c.style.fg = Palette::muted(pal.text);
         c.style.bold = false;
     }
@@ -175,6 +177,7 @@ pub(crate) fn stamp_held_note(
         let idx = y * cols as usize + start + i;
         let Some(c) = out.get_mut(idx) else { continue };
         c.ch = ch;
+        c.combining = gwae_term::NO_COMBINING;
         c.style.fg = Palette::muted(pal.text);
         c.style.bold = false;
     }
@@ -646,6 +649,7 @@ pub(crate) fn paint_center_minimap(
         if let Some(cell) = out.get_mut(idx) {
             *cell = Cell::default();
             cell.ch = ch;
+            cell.combining = gwae_term::NO_COMBINING;
             cell.style.fg = fg;
             cell.style.bg = bg;
             cell.style.bold = bold;
@@ -923,6 +927,7 @@ pub(crate) fn draw_center_hud(out: &mut [Cell], cols: u16, rows: u16, pal: &Pale
         for (i, ch) in line.chars().enumerate() {
             if let Some(c) = out.get_mut(ty * cols as usize + (tx + i)) {
                 c.ch = ch;
+                c.combining = gwae_term::NO_COMBINING;
                 c.style.fg = if is_header {
                     focus_color
                 } else if is_rule || ch == '│' {
@@ -976,6 +981,7 @@ pub(crate) fn draw_edge_ticks(
         let x = ((*_s).min(cols as u32) as usize).min(cols as usize - 1);
         if let Some(c) = out.get_mut(y * cols as usize + x) {
             c.ch = ' ';
+            c.combining = gwae_term::NO_COMBINING;
             c.style.bg = bg;
             c.style.fg = CColor::Idx(231);
         }
@@ -984,6 +990,7 @@ pub(crate) fn draw_edge_ticks(
             if let Some(c) = out.get_mut(y * cols as usize + x + 1) {
                 if c.style.bg == CColor::Default || c.style.bg == tick_bg(status) {
                     c.ch = status_glyph_for(status);
+                    c.combining = gwae_term::NO_COMBINING;
                     c.style.bg = bg;
                     c.style.fg = CColor::Idx(231);
                 }
@@ -1088,6 +1095,7 @@ pub(crate) fn draw_minimap(
         if let Some(cell) = out.get_mut(idx) {
             *cell = Cell::default();
             cell.ch = ch;
+            cell.combining = gwae_term::NO_COMBINING;
             cell.style.fg = fg;
             cell.style.bg = bg;
             cell.style.bold = bold;
