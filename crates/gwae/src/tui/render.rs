@@ -1145,6 +1145,123 @@ pub(crate) mod tests {
         assert_eq!(anchor, None, "scrollback must not anchor the IME cursor");
     }
 
+    /// End-to-end acceptance for the clipped-image-pane frame glitch: a
+    /// legacy (Unicode placeholder) image viewer such as pdfpane in a column
+    /// scrolled partly off the left edge. The strip's left frame lands on a
+    /// placeholder cell; if the frame glyph kept that cell's row/col/id
+    /// diacritics, the host stacked them onto `│` and painted a column of
+    /// gray accents down the leftmost frame whenever the strip overflowed.
+    #[cfg(unix)]
+    #[test]
+    fn clipped_legacy_image_pane_frame_carries_no_placeholder_marks() {
+        use crate::graphics_diacritics::DIACRITICS;
+        use crate::graphics_host::PLACEHOLDER;
+        use crate::tui::pty::{feed_pane_output, PaneIo, PaneProc, PtyPane};
+        let (cols, rows) = (80u16, 14u16);
+        let mut layout = Layout::new(1);
+        let row = layout.focus.row;
+        if let Some(r) = layout.row_mut(row) {
+            r.columns.clear();
+        }
+        let img_pid = layout.alloc_pane();
+        layout.add_column(row, Width::Cells(60), vec![img_pid]);
+        let other = layout.alloc_pane();
+        layout.add_column(row, Width::Cells(60), vec![other]);
+        layout.focus.column = 1;
+        // Scroll so the image column is clipped at the left screen edge.
+        if let Some(r) = layout.row_mut(row) {
+            r.scroll_x = 30;
+        }
+        let views = focused_pane_views(&layout, cols, rows, 0, true);
+        let v = views
+            .iter()
+            .find(|v| v.pid == img_pid)
+            .expect("image pane visible");
+        assert!(v.col_x0 > 0, "fixture must clip the image pane on the left");
+        assert_eq!(v.rect.x, 0, "clipped pane starts at the screen edge");
+        let (gc, gr) = (v.grid_cols, v.grid_rows);
+        let mut grid = gwae_term::Vt100Grid::new(gwae_term::Size { cols: gc, rows: gr });
+        grid.set_cell_size(8, 16);
+        let mut pane = PtyPane {
+            master: PaneIo::Inherited(-1),
+            writer: Box::new(std::io::sink()),
+            child: PaneProc::Adopted(None),
+            grid,
+            pty_size: crate::geometry::CellPixels {
+                width: 8,
+                height: 16,
+            }
+            .pty_size(gc, gr),
+            alive: true,
+            last_output: std::time::Instant::now(),
+            saw_osc133: false,
+            graphics_stream: Default::default(),
+            graphics: Default::default(),
+            legacy_images: Default::default(),
+            image_activity: None,
+            image_view: None,
+            promote_streak: 0,
+        };
+        // One virtual placement covering the whole grid, then every cell a
+        // fully addressed placeholder, exactly pdfpane's shape.
+        let mut bytes =
+            format!("\x1b[?25l\x1b_Ga=T,U=1,q=2,i=7,p=1,f=24,s=1,v=1,c={gc},r={gr};AQID\x1b\\")
+                .into_bytes();
+        for y in 0..gr {
+            bytes
+                .extend_from_slice(format!("\x1b[{};1H\x1b[38;5;7m\x1b[58;5;1m", y + 1).as_bytes());
+            for x in 0..gc {
+                let mut s = String::new();
+                s.push(PLACEHOLDER);
+                s.push(DIACRITICS[y as usize]);
+                s.push(DIACRITICS[x as usize]);
+                bytes.extend_from_slice(s.as_bytes());
+            }
+        }
+        feed_pane_output(&mut pane, &bytes, true, true);
+        let mut panes = HashMap::from([(img_pid, pane)]);
+        let mut host = crate::graphics_host::Host::default();
+        host.begin();
+        let mut out = Vec::new();
+        render_frame_with_images(
+            &mut out,
+            &layout,
+            &mut panes,
+            cols,
+            rows,
+            0,
+            &Palette::default(),
+            &no_map(),
+            None,
+            Some(&mut host),
+        );
+        host.finish();
+        assert!(
+            out.iter().any(|c| c.ch == PLACEHOLDER),
+            "fixture must paint image placeholders"
+        );
+        for (i, c) in out.iter().enumerate() {
+            if c.ch != PLACEHOLDER {
+                assert_eq!(
+                    c.combining,
+                    gwae_term::NO_COMBINING,
+                    "cell ({}, {}) {:?} kept placeholder diacritics",
+                    i % cols as usize,
+                    i / cols as usize,
+                    c.ch
+                );
+            }
+        }
+        // The left screen column is the strip's frame, drawn over the pane.
+        for y in 1..rows as usize - 1 {
+            assert_ne!(
+                out[y * cols as usize].ch,
+                PLACEHOLDER,
+                "frame owns column 0"
+            );
+        }
+    }
+
     /// Promoted image pane without a host image channel: the frame must say
     /// why the pane is blank instead of leaving an empty rectangle. With a
     /// channel the same pane paints tiles and no message.
