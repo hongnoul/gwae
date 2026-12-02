@@ -26,6 +26,7 @@ use cli::{Cli, Command};
 use config::Config;
 
 fn main() {
+    raise_nofile_limit();
     let cli = Cli::parse();
     if !matches!(cli.command, Some(Command::Spawn { .. })) {
         init_tracing();
@@ -37,6 +38,32 @@ fn main() {
         std::process::exit(code);
     }
 }
+
+#[cfg(unix)]
+fn raise_nofile_limit() {
+    let mut lim = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) } != 0 {
+        return;
+    }
+    for want in [lim.rlim_max, lim.rlim_max.min(10240)] {
+        if want <= lim.rlim_cur {
+            return;
+        }
+        let next = libc::rlimit {
+            rlim_cur: want,
+            rlim_max: lim.rlim_max,
+        };
+        if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &next) } == 0 {
+            return;
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn raise_nofile_limit() {}
 
 fn init_tracing() {
     use std::io::IsTerminal;
