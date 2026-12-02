@@ -304,25 +304,7 @@ pub(crate) fn paint_center_minimap(
     facts: &HudFacts,
 ) {
     let focus_color = pal.accent;
-    let (ox, oy) = (plan.rect.x as usize, plan.rect.y as usize);
-    let (bw, bh) = (plan.rect.w as usize, plan.rect.h as usize);
     let bg = pal.surface;
-    for y in 0..bh {
-        for x in 0..bw {
-            if let Some(c) = out.get_mut((oy + y) * cols as usize + (ox + x)) {
-                *c = Cell {
-                    ch: ' ',
-                    style: gwae_term::Style {
-                        fg: pal.text,
-                        bg,
-                        ..Default::default()
-                    },
-                    width: 1,
-                    ..Default::default()
-                };
-            }
-        }
-    }
     let inner_ox = plan.inner_ox;
     let put = |out: &mut [Cell], x: u16, y: u16, ch: char, fg: CColor, bg: CColor, bold: bool| {
         if x >= cols || y >= rows {
