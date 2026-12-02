@@ -8,11 +8,12 @@ changelog, updated per PR). The format is based on
 
 ### Added
 - **⌥d opens your explorer instead of a built-in picker.** It runs the
-  `[empty_strip] command` beside the focused pane, and opening a file
-  spawns the agent in its directory. With no command set, gwae runs
-  `yazi --chooser-file` when yazi is installed. The built-in spawn dir
-  picker and its ranking, history and deep search are gone; `agent_dir`
-  and `--dir` still set the starting directory.
+  `[empty_strip] command` (plain `yazi` when unset and installed) as a
+  quarter-width column beside the focused pane, the same width empty strips
+  use. `examples/yazi/` routes yazi's openers through `gwae spawn` so files
+  open in a new pane beside yazi. The built-in spawn dir picker and its
+  ranking, history and deep search are gone; `agent_dir` and `--dir` still
+  set the starting directory.
 - **Run any program in an empty strip.** `[empty_strip] command = "..."`
   runs that program (yazi, nvim, broot, a script) in a column when you land
   on an empty strip. It gets
@@ -20,7 +21,7 @@ changelog, updated per PR). The format is based on
   (a file means its directory) becomes the spawn dir and `then` runs there
   (`agent`, `shell`, `none` or any command, with `GWAE_PICKED` and
   `GWAE_PICKED_DIR` set). `cwd` sets where it starts (`~` by default) and
-  `width` its column width while it runs (full by default). See `examples/yazi-strip.toml`.
+  `width` its column width while it runs (a quarter by default). See `examples/yazi-strip.toml`.
 - **Agent panes open instantly.** gwae keeps one agent running in a hidden
   pane (in the cwd a new agent would get) and hands it over on `⌥+;`, so
   the agent UI is already drawn when the column appears. The next spare

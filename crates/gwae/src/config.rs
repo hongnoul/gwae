@@ -48,13 +48,13 @@ impl Default for EmptyStrip {
         EmptyStrip {
             command: String::new(),
             cwd: "~".into(),
-            width: Width::Preset(gwae_layout::Preset::Full),
+            width: Width::DEFAULT,
             then: "agent".into(),
         }
     }
 }
 
-pub const DEFAULT_STRIP_COMMAND: &str = "yazi --chooser-file=\"$GWAE_CHOOSER_FILE\"";
+pub const DEFAULT_STRIP_COMMAND: &str = "yazi";
 
 fn on_path(bin: &str) -> bool {
     std::env::var_os("PATH")
@@ -525,10 +525,7 @@ mod tests {
                 .start_dir(),
             None
         );
-        assert_eq!(
-            d.empty_strip.width,
-            Width::Preset(gwae_layout::Preset::Full)
-        );
+        assert_eq!(d.empty_strip.width, Width::DEFAULT);
         let y = parse("[empty_strip]\ncommand = \"yazi --cwd-file=$GWAE_CWD_FILE\"\nwidth = \"half\"\nthen = \"nvim $GWAE_PICKED\"\n");
         assert_eq!(
             y.empty_strip.run(),

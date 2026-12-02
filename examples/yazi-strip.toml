@@ -1,19 +1,22 @@
-# Run yazi full width in every new empty strip.
-# Open a file (Enter) to spawn the agent in that file's directory. Quitting
-# spawns nothing. Add --cwd-file="$GWAE_CWD_FILE" to also spawn in yazi's
-# last directory when you quit with `q`.
+# Run yazi in every new empty strip (quarter width) and on ⌥d.
 #
-# command: any program. It gets GWAE_CWD_FILE and GWAE_CHOOSER_FILE, and
-#          whatever path it writes to either (chooser wins) is the pick.
-#          Unset runs yazi when it is installed, "none" leaves the strip empty.
-#          ⌥d runs the same command beside the focused pane at default_column_width.
+# To open files from yazi in a new gwae pane beside it instead of inside the
+# yazi pane, route yazi's terminal openers through examples/yazi/gwae-pane.sh:
+#
+#   [opener]
+#   edit = [{ run = '~/.config/yazi/gwae-pane.sh ${EDITOR:-nvim} %s', block = true, for = "unix" }]
+#
+# examples/yazi/smart-enter.yazi with examples/yazi/keymap.toml makes Enter
+# step into directories and open files.
+#
+# command: any program. Unset runs yazi when it is installed, "none" leaves
+#          the strip empty. ⌥d runs it beside the focused pane.
 # cwd:     where it starts, "~" by default. "spawn" uses the current spawn dir.
-# width:   empty-strip column width while it runs ("full", "half", 80, ...).
-# then:    "agent", "shell", "none", or any command line. It runs in the
-#          picked directory with GWAE_PICKED and GWAE_PICKED_DIR set.
+# width:   column width in an empty strip, a quarter by default.
+# then:    optional. If the program writes a path to $GWAE_CHOOSER_FILE or
+#          $GWAE_CWD_FILE before exiting, gwae runs "agent", "shell" or any
+#          command line in that directory (GWAE_PICKED is set).
 
 [empty_strip]
-command = 'yazi --chooser-file="$GWAE_CHOOSER_FILE"'
+command = "yazi"
 cwd = "~"
-width = "full"
-then = "agent"
