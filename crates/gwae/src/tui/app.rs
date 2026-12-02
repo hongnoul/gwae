@@ -75,6 +75,20 @@ fn snapshot_session(
     }
 }
 
+fn new_dir_picker(cfg: &Config, spawn_dir: Option<&std::path::Path>) -> DirPicker {
+    let harness_label = crate::tui::shell_split(&cfg.agent)
+        .first()
+        .cloned()
+        .unwrap_or_default();
+    let all = crate::spawndir::candidates(spawn_dir, &cfg.agent_dir, &[], &[]);
+    DirPicker {
+        all,
+        query: String::new(),
+        sel: 0,
+        harness_label,
+    }
+}
+
 fn focused_pane_cwd(
     layout: &Layout,
     panes: &HashMap<PaneId, PtyPane>,
@@ -399,6 +413,8 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
     let mut size_check = Instant::now();
     let mut last_activity = Instant::now();
     let mut dir_pick: Option<DirPicker> = None;
+    let mut pick_auto = false;
+    let mut pick_dismissed_row: Option<gwae_layout::RowId> = None;
     let mut quit_confirm = false;
     let mut selection: Option<Selection<PaneId>> = None;
     let mut needs_sync = false;
@@ -813,6 +829,22 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                             dirty = true;
                             continue;
                         }
+                        if pick_auto
+                            && dir_pick.is_some()
+                            && (matches!(
+                                ke.code,
+                                KeyCode::Char('\u{2206}') | KeyCode::Char('\u{2da}')
+                            ) || (ke.modifiers.contains(KeyModifiers::ALT)
+                                && !matches!(
+                                    ke.code,
+                                    KeyCode::Char('s') | KeyCode::Char('\u{df}')
+                                )))
+                        {
+                            dir_pick = None;
+                            pick_auto = false;
+                            pick_dismissed_row = Some(layout.focus.row);
+                            dirty = true;
+                        }
                         if let Some(pick) = dir_pick.as_mut() {
                             let alt = ke.modifiers.contains(KeyModifiers::ALT);
                             let mut chosen: Option<(std::path::PathBuf, bool)> = None;
@@ -855,8 +887,21 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                 }
                             }
                             let harness_for_save = pick.harness_label.clone();
+                            let spawn_into_strip = pick_auto && chosen.is_some();
                             if close {
                                 dir_pick = None;
+                                if pick_auto {
+                                    pick_dismissed_row = Some(layout.focus.row);
+                                }
+                                pick_auto = false;
+                            }
+                            if spawn_into_strip {
+                                pending_input.push_front(Event::Key(
+                                    crossterm::event::KeyEvent::new(
+                                        KeyCode::Char('\u{2026}'),
+                                        KeyModifiers::NONE,
+                                    ),
+                                ));
                             }
                             if let Some((path, save)) = chosen {
                                 spawn_dir = Some(path.clone());
@@ -927,22 +972,7 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                     dirty = true;
                                 }
                                 Cmd::DirPick => {
-                                    let harness_label = crate::tui::shell_split(&cfg.agent)
-                                        .first()
-                                        .cloned()
-                                        .unwrap_or_default();
-                                    let all = crate::spawndir::candidates(
-                                        spawn_dir.as_deref(),
-                                        &cfg.agent_dir,
-                                        &[],
-                                        &[],
-                                    );
-                                    dir_pick = Some(DirPicker {
-                                        all,
-                                        query: String::new(),
-                                        sel: 0,
-                                        harness_label,
-                                    });
+                                    dir_pick = Some(new_dir_picker(&cfg, spawn_dir.as_deref()));
                                     dirty = true;
                                 }
                                 Cmd::ScrollBack(d) => {
@@ -1294,6 +1324,20 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
         if effective_alt_held != last_alt_held {
             dirty = true;
             last_alt_held = effective_alt_held;
+        }
+        let strip_empty = layout.focused_row().is_some_and(|r| r.columns.is_empty());
+        if !strip_empty {
+            pick_dismissed_row = None;
+        }
+        if strip_empty && dir_pick.is_none() && pick_dismissed_row != Some(layout.focus.row) {
+            dir_pick = Some(new_dir_picker(&cfg, spawn_dir.as_deref()));
+            pick_auto = true;
+            dirty = true;
+        }
+        if pick_auto && !strip_empty {
+            dir_pick = None;
+            pick_auto = false;
+            dirty = true;
         }
         let show_hud = hud_active;
         let show_center_minimap = effective_alt_held && !hud_active && cfg.minimap.show;
