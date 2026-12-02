@@ -312,6 +312,12 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
             _ if !cfg.startup_pane.is_empty() => {
                 Layout::with_widths(&cfg.startup_pane.iter().map(|p| p.width).collect::<Vec<_>>())
             }
+            _ if command.is_none()
+                && cfg.startup_command.trim().is_empty()
+                && cfg.startup_panes <= 1 =>
+            {
+                Layout::with_widths(&[])
+            }
             _ => Layout::new(cfg.startup_panes.max(1)),
         },
     };
