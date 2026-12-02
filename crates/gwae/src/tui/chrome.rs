@@ -95,20 +95,22 @@ pub(crate) fn stamp_cwd_line(
     pal: &Palette,
     cwd: &str,
 ) {
-    if rect.h == 0 {
+    if rect.h == 0 || rect.w < 8 {
         return;
     }
-    let text = format!(" {cwd} ");
+    let max = rect.w as usize - 4;
+    let chars: Vec<char> = cwd.chars().collect();
+    let text: String = if chars.len() + 2 <= max {
+        format!(" {cwd} ")
+    } else {
+        let keep = max.saturating_sub(3);
+        let tail: String = chars[chars.len() - keep..].iter().collect();
+        format!(" …{tail} ")
+    };
     let n = text.chars().count();
     let y = rect.y as usize;
-    let center = rect.x as usize + rect.w as usize / 2;
-    let start = center
-        .saturating_sub(n / 2)
-        .min((cols as usize).saturating_sub(n));
+    let start = rect.x as usize + (rect.w as usize - n) / 2;
     for (i, ch) in text.chars().enumerate() {
-        if start + i >= cols as usize {
-            break;
-        }
         let idx = y * cols as usize + start + i;
         let Some(c) = out.get_mut(idx) else { continue };
         c.ch = ch;
