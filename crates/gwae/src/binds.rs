@@ -38,7 +38,44 @@ pub struct Bind {
 }
 
 impl Bind {
+    pub fn command(&self) -> Option<crate::keymap::Command> {
+        use crate::keymap::Command;
+        Some(match self.effect {
+            Effect::Act(a) => Command::Act(a),
+            Effect::Explore => Command::Explore,
+            Effect::ToggleHud => Command::ToggleHud,
+            Effect::Quit => Command::Quit,
+            Effect::ScrollBack(n) => Command::Scroll(n),
+            Effect::Unverifiable => return None,
+        })
+    }
+
     pub fn label(&self) -> String {
+        if let Some(cmd) = self.command() {
+            let km = crate::keymap::current();
+            if let Some(spec) = self.default_spec().filter(|s| km.get(s) == Some(cmd)) {
+                return spec.label();
+            }
+            return match km.keys_for(cmd).first() {
+                Some(spec) => spec.label(),
+                None => "unbound".into(),
+            };
+        }
+        self.default_label()
+    }
+
+    pub fn default_spec(&self) -> Option<crate::keymap::KeySpec> {
+        use crate::keymap::{Key, KeySpec};
+        Some(match self.trigger {
+            Trigger::Chord(c) => KeySpec::new(false, true, false, Key::Char(c)),
+            Trigger::ShiftChord(c) => KeySpec::new(false, true, true, Key::Char(c)),
+            Trigger::CtrlShift(c) => KeySpec::new(true, false, true, Key::Char(c)),
+            Trigger::EnterChord => KeySpec::new(false, true, false, Key::Enter),
+            Trigger::ModProse(_) | Trigger::Prose(_) => return None,
+        })
+    }
+
+    pub fn default_label(&self) -> String {
         match self.trigger {
             Trigger::Chord(c) => keys::chord(&c.to_string()),
             Trigger::ShiftChord(c) => keys::shift_chord(&c.to_string()),
@@ -237,6 +274,13 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         for b in BINDS {
             assert!(seen.insert(b.label()), "{} is declared twice", b.label());
+        }
+    }
+
+    #[test]
+    fn default_labels_match_the_live_keymap() {
+        for b in BINDS {
+            assert_eq!(b.label(), b.default_label(), "{}", b.desc);
         }
     }
 }

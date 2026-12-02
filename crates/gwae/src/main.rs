@@ -156,10 +156,33 @@ fn run(cli: Cli, cfg: Config) -> Result<(), i32> {
             0 => Ok(()),
             code => Err(code),
         },
+        Command::Keys => {
+            let (km, warnings) = cfg.keymap();
+            for (spec, cmd) in km.entries() {
+                println!("{:<22} {}", spec.to_string(), cmd.name());
+            }
+            for w in &warnings {
+                eprintln!("warning: {w}");
+            }
+            if !warnings.is_empty() {
+                return Err(1);
+            }
+            println!();
+            println!("commands: {}", keymap::Command::names().join(", "));
+            Ok(())
+        }
         Command::Doctor => {
             println!("gwae doctor:");
             let path = Config::default_path();
             println!("  config: {}", path.display());
+            let (_, key_warnings) = cfg.keymap();
+            if key_warnings.is_empty() {
+                println!("  keys: ok");
+            } else {
+                for w in &key_warnings {
+                    println!("  keys: {w}");
+                }
+            }
             let ctx = setup::Ctx {
                 cfg: &cfg,
                 cfg_path: &path,

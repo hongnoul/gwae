@@ -44,6 +44,8 @@ pub enum Command {
         yes: bool,
     },
     Doctor,
+    #[command(about = "Print the effective keybindings, including [keys] overrides from the config")]
+    Keys,
     Spawn {
         #[arg(
             long,

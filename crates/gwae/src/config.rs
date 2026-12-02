@@ -140,6 +140,10 @@ pub struct Config {
     #[serde(default = "default_input_poll_ms")]
     pub input_poll_ms: u64,
     pub update: Update,
+    #[serde(default)]
+    pub keys: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub option_glyphs: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for Config {
@@ -160,6 +164,8 @@ impl Default for Config {
             minimap: Minimap::default(),
             input_poll_ms: default_input_poll_ms(),
             update: Update::default(),
+            keys: Default::default(),
+            option_glyphs: Default::default(),
         }
     }
 }
@@ -191,6 +197,18 @@ impl Config {
             agent_dir,
             ..new
         };
+    }
+
+    pub fn keymap(&self) -> (crate::keymap::Keymap, Vec<String>) {
+        crate::keymap::Keymap::build(&self.keys, &self.option_glyphs)
+    }
+
+    pub fn install_keymap(&self) {
+        let (km, warnings) = self.keymap();
+        for w in &warnings {
+            tracing::warn!("config: {w}");
+        }
+        crate::keymap::install(km);
     }
 
     pub fn spawn_dir(&self) -> &str {

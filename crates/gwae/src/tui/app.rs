@@ -193,6 +193,7 @@ fn focused_pane_cwd(
 pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) -> Result<(), i32> {
     use std::io;
     let mut cfg = cfg;
+    cfg.install_keymap();
     let mut pal = cfg.palette();
     let mut stdout = io::stdout();
     #[cfg_attr(not(unix), allow(unused_variables))]
@@ -696,6 +697,7 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                 match Config::load_checked(&cfg_path) {
                     Ok(new) => {
                         cfg.adopt_appearance(new);
+                        cfg.install_keymap();
                         pal = cfg.palette();
                         dirty = true;
                     }
@@ -913,27 +915,9 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                             }
                         } else {
                             let alt_chord = ke.modifiers.contains(KeyModifiers::ALT)
-                                || matches!(
-                                    ke.code,
-                                    KeyCode::Char('\u{2d9}')
-                                        | KeyCode::Char('\u{2206}')
-                                        | KeyCode::Char('\u{2da}')
-                                        | KeyCode::Char('\u{ac}')
-                                        | KeyCode::Char('\u{2026}')
-                                        | KeyCode::Char('\u{153}')
-                                        | KeyCode::Char('\u{d3}')
-                                        | KeyCode::Char('\u{d4}')
-                                        | KeyCode::Char('\u{f8ff}')
-                                        | KeyCode::Char('\u{d2}')
-                                        | KeyCode::Char('\u{192}')
-                                        | KeyCode::Char('\u{2202}')
-                                        | KeyCode::Char('\u{2211}')
-                                        | KeyCode::Char('\u{222b}')
-                                        | KeyCode::Char('\u{f7}')
-                                        | KeyCode::Char('\u{bf}')
-                                        | KeyCode::Char('\u{da}')
-                                        | KeyCode::Char('\u{f8}')
-                                );
+                                || crate::keymap::current()
+                                    .normalize(&ke)
+                                    .is_some_and(|s| s.alt);
                             if alt_chord {
                                 chord_alt_until = Some(Instant::now() + Duration::from_millis(180));
                                 dirty = true;
