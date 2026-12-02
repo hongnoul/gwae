@@ -1,6 +1,7 @@
 # Run yazi full width in every new empty strip.
-# Quit with `q` to spawn the agent in yazi's current directory, or open a
-# file to spawn it in that file's directory. `Q` quits without spawning.
+# Open a file (Enter) to spawn the agent in that file's directory. Quitting
+# spawns nothing. Add --cwd-file="$GWAE_CWD_FILE" to also spawn in yazi's
+# last directory when you quit with `q`.
 #
 # command: any program. It gets GWAE_CWD_FILE and GWAE_CHOOSER_FILE, and
 #          whatever path it writes to either (chooser wins) is the pick.
@@ -11,7 +12,7 @@
 #          picked directory with GWAE_PICKED and GWAE_PICKED_DIR set.
 
 [empty_strip]
-command = 'yazi --cwd-file="$GWAE_CWD_FILE" --chooser-file="$GWAE_CHOOSER_FILE"'
+command = 'yazi --chooser-file="$GWAE_CHOOSER_FILE"'
 cwd = "~"
 width = "full"
 then = "agent"
