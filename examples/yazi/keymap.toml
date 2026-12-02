@@ -1,4 +1,4 @@
 [mgr]
 prepend_keymap = [
-  { on = "<Enter>", run = "plugin smart-enter", desc = "Enter the directory or open the file" },
+  { on = "<Enter>", run = "plugin smart-enter", desc = "Open the file, or a gwae shell pane in the directory" },
 ]

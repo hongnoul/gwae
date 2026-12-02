@@ -6,8 +6,8 @@
 #   [opener]
 #   edit = [{ run = '~/.config/yazi/gwae-pane.sh ${EDITOR:-nvim} %s', block = true, for = "unix" }]
 #
-# examples/yazi/smart-enter.yazi with examples/yazi/keymap.toml makes Enter
-# step into directories and open files.
+# examples/yazi/smart-enter.yazi with examples/yazi/keymap.toml makes Enter on
+# a directory open a gwae shell pane there (l still steps into it).
 #
 # command: any program. Unset runs yazi when it is installed, "none" leaves
 #          the strip empty. ⌥d runs it beside the focused pane.

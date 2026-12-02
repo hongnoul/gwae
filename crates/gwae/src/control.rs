@@ -520,7 +520,10 @@ mod tests {
             env: vec![],
             focus: false,
         };
-        assert!(sanitize(base.clone()).is_ok(), "no argv opens a plain shell");
+        assert!(
+            sanitize(base.clone()).is_ok(),
+            "no argv opens a plain shell"
+        );
         let blank = SpawnRequest {
             argv: vec![" ".into()],
             ..base.clone()

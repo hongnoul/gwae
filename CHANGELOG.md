@@ -7,6 +7,10 @@ changelog, updated per PR). The format is based on
 ## [Unreleased]
 
 ### Added
+- **`gwae spawn` opens a plain shell and can take focus.** With no command
+  it opens a shell pane in the caller's directory (no typed line, no veil),
+  and `--focus` moves focus to the new pane. Panes get `GWAE_BIN`, the path
+  of the running gwae, so scripts call the matching binary.
 - **⌥d opens your explorer instead of a built-in picker.** It runs the
   `[empty_strip] command` (plain `yazi` when unset and installed) as a
   quarter-width column beside the focused pane, the same width empty strips

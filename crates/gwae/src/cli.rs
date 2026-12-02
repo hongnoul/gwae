@@ -45,7 +45,10 @@ pub enum Command {
     },
     Doctor,
     Spawn {
-        #[arg(long, help = "Focus the new pane instead of staying in the current one")]
+        #[arg(
+            long,
+            help = "Focus the new pane instead of staying in the current one"
+        )]
         focus: bool,
         #[arg(
             trailing_var_arg = true,
