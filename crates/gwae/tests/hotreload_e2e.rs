@@ -703,6 +703,9 @@ fn a_picked_spawn_directory_survives_a_reload() {
 /// is a stand-in with the two properties that matter — it is long-lived and
 /// it is identifiable in the process table.
 ///
+/// The pane is a shell with the agent typed in, so the harness is a child of
+/// the pane's shell, not of gwae.
+///
 /// Note what this does *not* claim. `is_agent` is carried in the handover,
 /// but a pane whose process exits is closed rather than respawned, so the
 /// flag never resurrects a dead harness. The guarantee is that the running
@@ -779,15 +782,26 @@ fn agent_children(parent: u32) -> Vec<String> {
         .output()
         .expect("ps");
     let text = String::from_utf8_lossy(&out.stdout);
-    let mut pids: Vec<String> = text
+    let rows: Vec<(String, String, String)> = text
         .lines()
         .filter_map(|l| {
             let mut f = l.split_whitespace();
-            let pid = f.next()?;
-            let ppid = f.next()?;
-            let cmd = f.next()?;
-            (ppid == parent.to_string() && cmd.ends_with("cat")).then(|| pid.to_string())
+            Some((
+                f.next()?.to_string(),
+                f.next()?.to_string(),
+                f.next()?.to_string(),
+            ))
         })
+        .collect();
+    let shells: Vec<&String> = rows
+        .iter()
+        .filter(|(_, ppid, _)| *ppid == parent.to_string())
+        .map(|(pid, _, _)| pid)
+        .collect();
+    let mut pids: Vec<String> = rows
+        .iter()
+        .filter(|(_, ppid, cmd)| shells.contains(&ppid) && cmd.ends_with("cat"))
+        .map(|(pid, _, _)| pid.clone())
         .collect();
     pids.sort();
     pids

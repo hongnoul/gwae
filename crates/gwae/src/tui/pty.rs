@@ -473,6 +473,30 @@ pub(crate) fn spawn_pane(
     })
 }
 
+/// Spawn a plain shell pane, then queue `input` plus a newline on its tty in
+/// one write, exactly as if typed. The shell reads it once its line editor
+/// is up; nothing waits for readiness and nothing is quoted or hidden.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn spawn_shell_with_input(
+    id: PaneId,
+    input: &str,
+    gw: u16,
+    gh: u16,
+    tx: Sender<PaneMsg>,
+    cwd: Option<&std::path::Path>,
+    cell_pixels: CellPixels,
+    host_cols: u16,
+) -> Result<PtyPane, String> {
+    let mut pane = spawn_pane(id, "", gw, gh, tx, cwd, cell_pixels, host_cols)?;
+    let mut line = input.as_bytes().to_vec();
+    line.push(b'\n');
+    pane.writer
+        .write_all(&line)
+        .and_then(|_| pane.writer.flush())
+        .map_err(|e| format!("typeahead: {e}"))?;
+    Ok(pane)
+}
+
 /// Rebuild a pane around a PTY master fd inherited from the previous image of
 /// gwae across a hot reload.
 ///
@@ -781,9 +805,22 @@ pub(crate) fn sync_panes(
         if panes.contains_key(&pid) {
             continue;
         }
-        let cmd = if let Some(direct) = agent_cmds.get(&pid) {
-            direct.clone()
-        } else if agent_panes.contains(&pid) {
+        if let Some(direct) = agent_cmds.get(&pid) {
+            let pane = spawn_shell_with_input(
+                pid,
+                direct,
+                size.cols,
+                size.rows,
+                tx.clone(),
+                focused_cwd.or(cwd),
+                geometry.1,
+                geometry.0.cols,
+            )?;
+            panes.insert(pid, pane);
+            tracing::debug!(pid, "spawned agent shell");
+            continue;
+        }
+        let cmd = if agent_panes.contains(&pid) {
             agent_gateway_cmd()
         } else {
             String::new()

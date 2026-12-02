@@ -1098,56 +1098,29 @@ fn a_configured_agent_never_sees_the_latency_prompt() {
 }
 
 #[test]
-fn a_remembered_command_that_dies_instantly_falls_back_to_the_picker() {
-    // The stale-memory footgun: `harness.json` remembers a command that
-    // still resolves on PATH but exits immediately (a broken wrapper, a
-    // one-shot command recorded by accident). Pane 1.1 spawns it directly,
-    // it dies, and — being the last pane — it used to take the whole
-    // session down: a flash of a frame, exit 0, no explanation. The
-    // acceptance behavior is a session that stays up, falls back to the
-    // gateway picker in the same pane, names the dead command, and drops
-    // the poisoned memory so the next bare launch is clean.
-    let sb = Sandbox::new(&["claude"]);
-    sb.write_config("");
-    // A remembered pick that resolves but dies at once. It must be in the
-    // sandbox bin (so `command_available` accepts it) and exit 0 instantly.
-    let dud = sb.bin.join("dud-agent");
-    std::fs::write(&dud, "#!/bin/sh\nexit 0\n").expect("dud stub");
+fn an_agent_pane_is_a_shell_that_outlives_its_harness() {
+    // The first pane's configured agent is typed into a plain shell, not
+    // exec'd: the harness runs inside the shell, and when it exits the pane
+    // stays at a prompt that still takes input.
+    let sb = Sandbox::new(&[]);
+    let quick = sb.bin.join("quick-agent");
+    std::fs::write(&quick, "#!/bin/sh\necho QUICK-RAN\nexit 0\n").expect("stub");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&dud, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        std::fs::set_permissions(&quick, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     }
-    std::fs::create_dir_all(sb.dir.join("state/gwae")).expect("state dir");
-    std::fs::write(
-        sb.state_path(),
-        "{\"last\":\"dud-agent\",\"mru\":[\"dud-agent\"],\"custom\":[\"dud-agent\"]}",
-    )
-    .expect("stale memory");
-
+    sb.write_config("default_agent = \"quick-agent\"\n");
     let mut p = sb.spawn_tui_bare();
-    // The session must survive and re-open pane 1.1 on the gateway picker
-    // (which lists the real install). Poke ⌥+/ past the startup HUD.
-    let seen = p.collect_until_poking(Duration::from_secs(20), "\x1b/", |raw| {
-        screen_text(raw).contains("Claude Code")
+    p.collect_until_poking(Duration::from_secs(20), "\x1b/", |raw| {
+        screen_text(raw).contains("QUICK-RAN")
     });
-    let text = screen_text(&seen);
-    assert!(
-        text.contains("Claude Code"),
-        "expected the gateway picker after the dud died; got:\n{text}"
-    );
-    // The poisoned memory is gone: `last` no longer names the dud, so the
-    // next bare launch will not spawn it again.
-    let state = sb.read_state();
-    assert!(
-        !state.contains("\"last\":\"dud-agent\""),
-        "stale `last` must be dropped; got: {state}"
-    );
-    // And the fallback is genuinely usable: pick the real harness.
-    p.send("1\n");
+    // Under exec semantics the harness exiting would close the sole pane
+    // and quit gwae; a live prompt proves a shell owns the pane.
+    p.send("echo SHELL-ALIVE-$((40+2))\n");
     let seen = p.collect_until(Duration::from_secs(15), |raw| {
-        screen_text(raw).contains("AGENT-RAN:claude")
+        screen_text(raw).contains("SHELL-ALIVE-42")
     });
-    assert!(screen_text(&seen).contains("AGENT-RAN:claude"));
+    assert!(screen_text(&seen).contains("SHELL-ALIVE-42"));
     p.kill();
 }

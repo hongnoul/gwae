@@ -501,6 +501,7 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
             break;
         }
         let rec = restore_recs.get(pid);
+        let mut typed = rec.is_some_and(|r| r.is_agent && r.agent_cmd.is_some());
         let cmd = if let Some(rec) = rec {
             crate::session::restore_cmd(rec)
         } else if i == 0 && !restoring {
@@ -523,6 +524,7 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                     match resolve_startup_cmd(&cfg.default_agent, &harness_state) {
                         Some(direct) => {
                             first_agent_cmd = Some(direct.clone());
+                            typed = true;
                             direct
                         }
                         None => agent_gateway_cmd(),
@@ -555,16 +557,30 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
             None => spawn_dir.as_deref(),
         };
         let size = initial_sizes[pid];
-        match spawn_pane(
-            *pid,
-            &cmd,
-            size.cols,
-            size.rows,
-            tx.clone(),
-            pane_dir,
-            cell_pixels,
-            cols,
-        ) {
+        let spawned = if typed {
+            spawn_shell_with_input(
+                *pid,
+                &cmd,
+                size.cols,
+                size.rows,
+                tx.clone(),
+                pane_dir,
+                cell_pixels,
+                cols,
+            )
+        } else {
+            spawn_pane(
+                *pid,
+                &cmd,
+                size.cols,
+                size.rows,
+                tx.clone(),
+                pane_dir,
+                cell_pixels,
+                cols,
+            )
+        };
+        match spawned {
             Ok(p) => {
                 panes.insert(*pid, p);
             }
