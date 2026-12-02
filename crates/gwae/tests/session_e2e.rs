@@ -146,7 +146,7 @@ fn a_quit_session_resurrects_in_its_old_directory() {
     let proj = root.join("proj-alpha");
     std::fs::create_dir_all(&proj).expect("mkdir proj");
 
-    // First life: one shell pane (`run sh` keeps the agent gateway out of
+    // First life: one shell pane (`run sh` keeps the startup command out of
     // the test), started in `proj`, long enough for a save tick (SAVE_POLL
     // is 2s; wait past it) then force quit.
     let mut s = Session::start(&root, &proj, &["run", "sh"]);

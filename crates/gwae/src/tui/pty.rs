@@ -1,6 +1,6 @@
 //! PTY pane ownership: types, spawning, adoption, teardown, sync (verbatim move from `tui/mod.rs`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::mpsc::Sender;
 use std::time::Instant;
@@ -14,7 +14,6 @@ use super::render::column_grid_sizes;
 use crate::config::Config;
 use crate::geometry::CellPixels;
 
-use super::shell::agent_gateway_cmd;
 use super::shell::default_shell;
 use super::shell::shell_split;
 
@@ -772,8 +771,7 @@ pub(crate) fn sync_panes(
     panes: &mut HashMap<PaneId, PtyPane>,
     tx: &Sender<PaneMsg>,
     geometry: (GridSize, CellPixels),
-    agent_panes: &HashSet<PaneId>,
-    agent_cmds: &HashMap<PaneId, String>,
+    typeahead: &mut HashMap<PaneId, String>,
     cwd: Option<&std::path::Path>,
     focused_cwd: Option<&std::path::Path>,
     cfg: &Config,
@@ -805,10 +803,10 @@ pub(crate) fn sync_panes(
         if panes.contains_key(&pid) {
             continue;
         }
-        if let Some(direct) = agent_cmds.get(&pid) {
+        if let Some(direct) = typeahead.remove(&pid) {
             let pane = spawn_shell_with_input(
                 pid,
-                direct,
+                &direct,
                 size.cols,
                 size.rows,
                 tx.clone(),
@@ -820,14 +818,9 @@ pub(crate) fn sync_panes(
             tracing::debug!(pid, "spawned agent shell");
             continue;
         }
-        let cmd = if agent_panes.contains(&pid) {
-            agent_gateway_cmd()
-        } else {
-            String::new()
-        };
         let pane = spawn_pane(
             pid,
-            &cmd,
+            "",
             size.cols,
             size.rows,
             tx.clone(),

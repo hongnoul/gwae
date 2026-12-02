@@ -57,9 +57,6 @@ pub(crate) fn agent_line(agent: &str) -> String {
 fn snapshot_session(
     layout: &Layout,
     panes: &HashMap<PaneId, PtyPane>,
-    agent_panes: &HashSet<PaneId>,
-    agent_cmds: &HashMap<PaneId, String>,
-    resume_ids: &HashMap<PaneId, String>,
     spawn_dir: Option<&std::path::Path>,
 ) -> crate::session::SessionState {
     let mut ids: Vec<PaneId> = layout.panes.keys().copied().collect();
@@ -72,9 +69,6 @@ fn snapshot_session(
                 .get(&pid)
                 .and_then(|p| p.child.process_id())
                 .and_then(crate::session::pid_cwd),
-            is_agent: agent_panes.contains(&pid),
-            agent_cmd: agent_cmds.get(&pid).cloned(),
-            resume: resume_ids.get(&pid).cloned(),
         })
         .collect();
     crate::session::SessionState {
@@ -364,8 +358,8 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
     // execve, so they are adopted rather than spawned. Their children never
     // learn that gwae's code was replaced underneath them.
     #[cfg(unix)]
-    let reloaded_agents: HashSet<PaneId> = match &handover {
-        Some(h) => {
+    if let Some(h) = &handover {
+        {
             for hp in &h.panes {
                 match adopt_pane(hp.id, hp.fd, hp.pid, hp.cols, hp.rows, tx.clone()) {
                     Ok(p) => {
@@ -378,20 +372,11 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                     }
                 }
             }
-            h.panes
-                .iter()
-                .filter(|p| p.is_agent)
-                .map(|p| p.id)
-                .collect()
         }
-        None => HashSet::new(),
-    };
-    #[cfg(not(unix))]
-    let reloaded_agents: HashSet<PaneId> = HashSet::new();
+    }
     let reloading = handover.is_some();
     // Resurrection records by pane id. When present the per-pane spawn below
-    // uses the record's command (jcode `--resume`, a bare harness, or a
-    // shell) and the record's cwd instead of the startup defaults.
+    // is a shell in the record's cwd instead of the startup defaults.
     let restore_recs: HashMap<PaneId, crate::session::PaneRecord> = restored
         .as_ref()
         .map(|s| s.panes.iter().map(|r| (r.id, r.clone())).collect())
@@ -404,9 +389,8 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
             break;
         }
         let rec = restore_recs.get(pid);
-        let typed = rec.is_some_and(|r| r.is_agent && r.agent_cmd.is_some());
-        let cmd = if let Some(rec) = rec {
-            crate::session::restore_cmd(rec)
+        let cmd = if rec.is_some() {
+            String::new()
         } else if i == 0 && !restoring {
             if initial.trim().is_empty() {
                 // `[[startup_pane]]` names the first pane's command; the
@@ -450,30 +434,16 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
             None => spawn_dir.as_deref(),
         };
         let size = initial_sizes[pid];
-        let spawned = if typed {
-            spawn_shell_with_input(
-                *pid,
-                &cmd,
-                size.cols,
-                size.rows,
-                tx.clone(),
-                pane_dir,
-                cell_pixels,
-                cols,
-            )
-        } else {
-            spawn_pane(
-                *pid,
-                &cmd,
-                size.cols,
-                size.rows,
-                tx.clone(),
-                pane_dir,
-                cell_pixels,
-                cols,
-            )
-        };
-        match spawned {
+        match spawn_pane(
+            *pid,
+            &cmd,
+            size.cols,
+            size.rows,
+            tx.clone(),
+            pane_dir,
+            cell_pixels,
+            cols,
+        ) {
             Ok(p) => {
                 panes.insert(*pid, p);
             }
@@ -510,37 +480,9 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
     // click can be resolved against the tiles the user is actually looking at.
     // `None` whenever the panel is not up.
     let mut hud_plan: Option<HudPlan> = None;
-    // Pane ids created by the spawn-agent verb; these are (re)spawned running
-    // the agent gateway instead of a plain shell. A respawn re-resolves, so
-    // installing a harness mid-session is picked up without a restart.
-    let mut agent_panes: HashSet<PaneId> = HashSet::new();
-    // Panes with a resolved harness command: spawned running the harness
-    // directly, with no gateway in between. Entries are dropped with the pane.
-    let mut agent_cmds: HashMap<PaneId, String> = HashMap::new();
-    // Panes that were agent panes before a reload stay marked as such.
-    //
-    // Narrower than it sounds, and worth stating precisely: a pane whose
-    // process exits is *closed*, not respawned (see the `PaneMsg::Exited`
-    // arm, which also drops the pane from this set), so this does not
-    // resurrect a dead harness. What it preserves is the marking itself, so
-    // the set stays consistent with the layout it describes across a reload
-    // rather than silently emptying.
-    agent_panes.extend(reloaded_agents.iter().copied());
-    // Resurrected agent panes keep their marking and their exact harness
-    // command, so a mid-session respawn (⌥+q then re-open, or the exit
-    // respawn path) re-runs the harness rather than a bare shell. The
-    // `--resume` decoration stays out of `agent_cmds` deliberately: a
-    // respawn later in the session should start the harness fresh, not
-    // re-resume a conversation that may have moved on in another pane.
-    for (pid, rec) in &restore_recs {
-        if !rec.is_agent || !layout.panes.contains_key(pid) {
-            continue;
-        }
-        agent_panes.insert(*pid);
-        if let Some(cmd) = &rec.agent_cmd {
-            agent_cmds.insert(*pid, cmd.clone());
-        }
-    }
+    // One-shot typeahead for panes not spawned yet: `⌥+;` queues its agent
+    // line here and `sync_panes` types it into the new shell, then forgets.
+    let mut typeahead: HashMap<PaneId, String> = HashMap::new();
     // An adopted pane's grid starts empty (contents are not carried across a
     // reload), so ask each child to redraw. Without this the screen stays
     // blank until the user types, which reads as a crash. The nudge is a
@@ -569,10 +511,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
     // exiting): the saved state is discarded and the teardown save below
     // must not write it back.
     let mut session_ended = false;
-    let mut session_resume_ids: HashMap<PaneId, String> = restore_recs
-        .iter()
-        .filter_map(|(pid, r)| r.resume.clone().map(|id| (*pid, id)))
-        .collect();
     // Hot reload (dev): watch our own binary and swap into the new build
     // in place, keeping every pane. See `crate::reload`.
     #[cfg(unix)]
@@ -747,13 +685,10 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                         let v = Viewport::new(cols);
                         let f = FollowScroll::default();
                         let _ = layout.apply(Action::ClosePane(pid), v, f);
-                        agent_panes.remove(&pid);
-                        agent_cmds.remove(&pid);
                         needs_sync = true;
                     } else {
                         // Already removed from the layout (explicit kill);
                         // just drop the dead PTY handle.
-                        agent_cmds.remove(&pid);
                         panes.remove(&pid);
                     }
                     dirty = true;
@@ -792,19 +727,10 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
         //
         // Snapshot + save when changed: serialize the tiny state and write
         // only when the bytes moved, so an idle session costs one string
-        // compare per tick and zero I/O. Resume ids are only those carried
-        // in from a restored session; nothing captures new ones.
+        // compare per tick and zero I/O.
         if session_path.is_some() && session_save_check.elapsed() >= crate::session::SAVE_POLL {
             session_save_check = Instant::now();
-            session_resume_ids.retain(|pid, _| layout.panes.contains_key(pid));
-            let snap = snapshot_session(
-                &layout,
-                &panes,
-                &agent_panes,
-                &agent_cmds,
-                &session_resume_ids,
-                spawn_dir.as_deref(),
-            );
+            let snap = snapshot_session(&layout, &panes, spawn_dir.as_deref());
             if let (Some(path), Some(json)) =
                 (session_path.as_deref(), crate::session::serialize(&snap))
             {
@@ -1025,7 +951,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                             match perform_reload(
                                 &layout,
                                 &panes,
-                                &agent_panes,
                                 spawn_dir.as_deref(),
                                 hatchery_owner,
                                 boot,
@@ -1284,26 +1209,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                             dirty = true;
                             continue;
                         }
-                        // Harness-first scroll: an agent harness (jcode) owns
-                        // Ctrl+Shift+J/K natively, so when it is focused the
-                        // chord is forwarded to the child untouched instead of
-                        // scrolling gwae's history. Plain shells keep the gwae
-                        // three-line scroll. `key_bytes` emits kitty CSI-u for the
-                        // chord so a kitty-aware child decodes CONTROL|SHIFT.
-                        if is_harness_scroll_chord(&ke)
-                            && focused_pane(&layout).is_some_and(|pid| agent_panes.contains(&pid))
-                        {
-                            if let Some(pid) = focused_pane(&layout) {
-                                if let Some(p) = panes.get_mut(&pid) {
-                                    if p.grid.scroll_to_bottom() {
-                                        dirty = true;
-                                    }
-                                    let _ = p.writer.write_all(&key_bytes(&ke));
-                                    let _ = p.writer.flush();
-                                }
-                            }
-                            continue;
-                        }
                         if let Some(cmd) = handle_key(&ke) {
                             // Destructive commands never fire on auto-repeat:
                             // holding ⌥+q must not kill panes faster than the
@@ -1393,8 +1298,7 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                         );
                                         let _ = layout.apply(a, v, f);
                                         if let Some(pid) = focused_pane(&layout) {
-                                            agent_panes.insert(pid);
-                                            agent_cmds.insert(pid, agent_line(&cfg.agent));
+                                            typeahead.insert(pid, agent_line(&cfg.agent));
                                         }
                                         pending_focused_cwd = focused_cwd;
                                         needs_sync = true;
@@ -1878,8 +1782,7 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                 &mut panes,
                 &tx,
                 (GridSize { cols, rows }, cell_pixels),
-                &agent_panes,
-                &agent_cmds,
+                &mut typeahead,
                 spawn_dir.as_deref(),
                 pending_focused_cwd.as_deref(),
                 &cfg,
@@ -1913,14 +1816,7 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
         if layout.panes.is_empty() {
             crate::session::discard(path);
         } else {
-            let snap = snapshot_session(
-                &layout,
-                &panes,
-                &agent_panes,
-                &agent_cmds,
-                &session_resume_ids,
-                spawn_dir.as_deref(),
-            );
+            let snap = snapshot_session(&layout, &panes, spawn_dir.as_deref());
             if let Some(json) = crate::session::serialize(&snap) {
                 if let Err(e) = crate::session::save_serialized(path, &json) {
                     tracing::warn!("session save at quit: {e}");

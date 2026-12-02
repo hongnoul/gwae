@@ -2,7 +2,7 @@
 //! `startup_hud`, driven through a real PTY running the real binary.
 //!
 //! Both keys are only observable at init: `startup_command` decides what the
-//! very first pane execs (replacing the agent harness/gateway), and
+//! very first pane execs (instead of a shell), and
 //! `startup_hud` decides whether the cheat-sheet flashes before the user has
 //! pressed anything. Neither can be seen from a unit test of the config, so
 //! these tests read the bytes the binary actually paints on its first frames.

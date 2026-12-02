@@ -321,12 +321,6 @@ pub struct PaneHandover {
     /// shape without resizing the child (which would reflow its output).
     pub cols: u16,
     pub rows: u16,
-    /// Whether this pane was created by `⌥+;`.
-    ///
-    /// Carried so the reloaded image's agent-pane set still describes the
-    /// same panes. It does not resurrect anything: a pane whose process dies
-    /// is closed rather than respawned.
-    pub is_agent: bool,
 }
 
 /// Everything the next image of gwae needs to continue this session.
@@ -635,7 +629,6 @@ mod tests {
                 pid: Some(4242),
                 cols: 80,
                 rows: 24,
-                is_agent: true,
             }],
             spawn_dir: Some(PathBuf::from("/tmp")),
             from: PathBuf::from("/usr/local/bin/gwae"),

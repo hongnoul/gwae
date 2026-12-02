@@ -706,10 +706,7 @@ fn a_picked_spawn_directory_survives_a_reload() {
 /// The pane is a shell with the agent typed in, so the harness is a child of
 /// the pane's shell, not of gwae.
 ///
-/// Note what this does *not* claim. `is_agent` is carried in the handover,
-/// but a pane whose process exits is closed rather than respawned, so the
-/// flag never resurrects a dead harness. The guarantee is that the running
-/// one is never interrupted.
+/// The guarantee is that the running harness is never interrupted.
 #[test]
 fn an_agent_pane_survives_a_reload_as_the_same_process() {
     let mut s = Session::start("sh -i");
@@ -720,7 +717,7 @@ fn an_agent_pane_survives_a_reload_as_the_same_process() {
     // the pre-edit config.
     std::thread::sleep(Duration::from_secs(2));
 
-    // ⌥+; opens a column running the configured harness directly.
+    // ⌥+; opens a shell column with the configured agent typed in.
     s.writer.write_all(b"\x1b;").expect("spawn agent");
     s.writer.flush().expect("flush");
     std::thread::sleep(Duration::from_secs(4));

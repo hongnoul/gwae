@@ -1,6 +1,6 @@
 //! TUI: the M0 render/event loop (single process, one focused row).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::Write;
 use std::sync::mpsc::channel;
 use std::time::Instant;
@@ -47,8 +47,8 @@ mod input;
 pub(crate) use config_io::perform_reload;
 pub(crate) use config_io::write_harness_dir;
 pub(crate) use input::{
-    apply_native_option, focused_pane, handle_key, is_alt_modifier, is_harness_scroll_chord,
-    key_bytes, layout_pane_count, picker_paste_query, picker_step, Cmd,
+    apply_native_option, focused_pane, handle_key, is_alt_modifier, layout_pane_count,
+    picker_paste_query, picker_step, Cmd,
 };
 
 mod platform;
@@ -62,8 +62,8 @@ pub use pty::PtyPane;
 #[cfg(unix)]
 pub(crate) use pty::{adopt_pane, session_members};
 pub(crate) use pty::{
-    feed_pane_output, kill_pane_tree, nudge_repaint, pane_grid_sizes, spawn_pane,
-    spawn_shell_with_input, sync_panes, PaneMsg, RepaintRestore,
+    feed_pane_output, kill_pane_tree, nudge_repaint, pane_grid_sizes, spawn_pane, sync_panes,
+    PaneMsg, RepaintRestore,
 };
 pub(crate) use term::{
     first_line, input_poll_interval, refresh_size, restore_terminal, CONFIG_POLL, SIZE_POLL,

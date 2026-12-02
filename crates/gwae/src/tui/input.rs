@@ -88,24 +88,6 @@ pub(crate) fn apply_native_option(ev: &KeyEvent, option_held: bool) -> KeyEvent 
     }
 }
 
-/// True when this event is the jcode-style transcript-scroll chord
-/// (Ctrl+Shift+J/K) that gwae otherwise claims for its own incremental
-/// history scroll (see `handle_key`).
-///
-/// The dispatch site uses this to prefer the harness: when the focused pane
-/// is an agent pane, the chord is forwarded to the child untouched so an
-/// inner jcode keeps its native scroll. Everywhere else gwae keeps the
-/// chord, so plain shells scroll three lines per key press.
-pub(crate) fn is_harness_scroll_chord(ev: &KeyEvent) -> bool {
-    if ev.modifiers.contains(KeyModifiers::ALT) {
-        return false;
-    }
-    if !ev.modifiers.contains(KeyModifiers::CONTROL) || !physical_shift(ev) {
-        return false;
-    }
-    matches!(logical_char(ev), Some('j') | Some('k'))
-}
-
 /// A decoded keyboard instruction.
 ///
 /// `Cmd` is intentionally key-event shaped, not action shaped: some commands
@@ -321,13 +303,6 @@ pub(crate) fn handle_key(ev: &KeyEvent) -> Option<Cmd> {
         // shifted-codepoint form (Ctrl+Shift+J arriving as Char('J')).
         // This sits above the generic fallthrough so the chord never types
         // into the child.
-        //
-        // Harness exception lives at the dispatch site, not here: when the
-        // focused pane is an agent pane, the event loop forwards this chord
-        // to the child untouched (see `is_harness_scroll_chord`), so an
-        // inner jcode keeps its own native transcript scroll. `handle_key`
-        // stays focus-blind on purpose, which is what keeps the
-        // `advertised_bindings_match_the_dispatcher` cross-check honest.
         if ctrl && shift {
             match logical_char(ev) {
                 Some('k') => return Some(Cmd::ScrollBack(KEYBOARD_SCROLL_LINES)),
@@ -658,68 +633,6 @@ mod tests {
     }
 
     #[test]
-    fn harness_scroll_chord_matches_both_shift_forms_but_nothing_else() {
-        // The dispatch-site carve-out must fire for exactly the chord the
-        // multiplexer otherwise claims: Ctrl+Shift+J/K in both the explicit
-        // (CONTROL|SHIFT + lowercase) and Kitty (CONTROL + uppercase) forms.
-        let shift_ctrl = KeyModifiers::CONTROL | KeyModifiers::SHIFT;
-        for ev in [
-            KeyEvent::new(KeyCode::Char('j'), shift_ctrl),
-            KeyEvent::new(KeyCode::Char('k'), shift_ctrl),
-            KeyEvent::new(KeyCode::Char('J'), KeyModifiers::CONTROL),
-            KeyEvent::new(KeyCode::Char('K'), KeyModifiers::CONTROL),
-        ] {
-            assert!(is_harness_scroll_chord(&ev), "{ev:?} is the harness chord");
-        }
-        // Plain prompt-jump chords, Alt focus moves, and Caps Lock impostors
-        // are not the scroll chord and must never trigger the carve-out.
-        let caps = KeyEvent::new_with_kind_and_state(
-            KeyCode::Char('K'),
-            KeyModifiers::CONTROL,
-            KeyEventKind::Press,
-            KeyEventState::CAPS_LOCK,
-        );
-        for ev in [
-            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL),
-            KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL),
-            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::ALT),
-            KeyEvent::new(KeyCode::Char('x'), shift_ctrl),
-            caps,
-        ] {
-            assert!(
-                !is_harness_scroll_chord(&ev),
-                "{ev:?} must not count as the harness chord"
-            );
-        }
-        // ...and every positive case is one `handle_key` would otherwise
-        // claim as multiplexer scroll, which is the conflict being resolved.
-        for ev in [
-            KeyEvent::new(KeyCode::Char('j'), shift_ctrl),
-            KeyEvent::new(KeyCode::Char('k'), shift_ctrl),
-            KeyEvent::new(KeyCode::Char('J'), KeyModifiers::CONTROL),
-            KeyEvent::new(KeyCode::Char('K'), KeyModifiers::CONTROL),
-        ] {
-            assert!(
-                matches!(handle_key(&ev), Some(Cmd::ScrollBack(_))),
-                "{ev:?} must be a multiplexer scroll without the carve-out"
-            );
-        }
-        // The forwarded bytes must preserve the chord: a kitty-aware harness
-        // decodes CSI-u, so Ctrl+Shift+K must not collapse to a bare 0x0b
-        // (plain Ctrl+K), which is jcode's prompt jump, not its scroll.
-        // Both shift forms forward identically: the explicit CONTROL|SHIFT
-        // lowercase event and Kitty's CONTROL + uppercase codepoint.
-        let k = KeyEvent::new(KeyCode::Char('k'), shift_ctrl);
-        let j = KeyEvent::new(KeyCode::Char('j'), shift_ctrl);
-        let kitty_k = KeyEvent::new(KeyCode::Char('K'), KeyModifiers::CONTROL);
-        let kitty_j = KeyEvent::new(KeyCode::Char('J'), KeyModifiers::CONTROL);
-        assert_eq!(key_bytes(&k), b"\x1b[107;6u".to_vec());
-        assert_eq!(key_bytes(&j), b"\x1b[106;6u".to_vec());
-        assert_eq!(key_bytes(&kitty_k), b"\x1b[107;6u".to_vec());
-        assert_eq!(key_bytes(&kitty_j), b"\x1b[106;6u".to_vec());
-    }
-
-    #[test]
     fn plain_ctrl_jk_always_reaches_the_pane_as_prompt_jump_bytes() {
         // The harness contract: plain Ctrl+J / Ctrl+K carry no Shift
         // information in any terminal encoding, so they can never be a
@@ -735,13 +648,6 @@ mod tests {
                 Some(Cmd::Input(vec![byte])),
                 "plain Ctrl+{c} must forward 0x{byte:02X}, jcode's prompt jump"
             );
-            // The chord is shift-free by construction: the harness predicate
-            // must reject it, so the agent-pane fast-path can never divert
-            // it away from the child either.
-            assert!(
-                !is_harness_scroll_chord(&ev),
-                "plain Ctrl+{c} must not count as the harness scroll chord"
-            );
             // Caps Lock must not promote it either: Ctrl+CapsLock+K is the
             // same legacy byte, not a scroll.
             let caps = KeyEvent::new_with_kind_and_state(
@@ -754,10 +660,6 @@ mod tests {
                 handle_key(&caps),
                 Some(Cmd::Input(vec![byte])),
                 "Ctrl+CapsLock+{c} must forward 0x{byte:02X} like plain Ctrl+{c}"
-            );
-            assert!(
-                !is_harness_scroll_chord(&caps),
-                "Ctrl+CapsLock+{c} must not count as the harness scroll chord"
             );
         }
     }

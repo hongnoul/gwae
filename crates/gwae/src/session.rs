@@ -1,16 +1,15 @@
 //! Session persistence: tmux-attach feel without a daemon (dev-gated).
 //!
 //! gwae is daemon-free (ADR-011), so "attach" cannot mean reconnecting to
-//! live PTYs. It means *resurrection*: the layout tree, each pane's working
-//! directory, and each jcode pane's session id are continuously saved to a
-//! tiny state file, and a fresh launch rebuilds the session from it. Agent
-//! panes respawn `jcode --resume <id>`, so the agent's own transcript
-//! substitutes for the lost scrollback; shells respawn in their old cwd.
+//! live PTYs. It means *resurrection*: the layout tree and each pane's
+//! working directory are continuously saved to a tiny state file, and a
+//! fresh launch rebuilds the session from it. Every pane comes back as a
+//! shell in its old cwd.
 //!
 //! ## What is deliberately not stored
 //!
 //! Grid contents, scrollback, OSC 133 statuses, parser state: all either
-//! recoverable (the jcode transcript), reprintable (the shell prompt), or
+//! reprintable (the shell prompt) or
 //! stale the moment the process dies. The file stays a few KB and the schema
 //! stays versioning-safe, mirroring the reload handover's reasoning (see
 //! `PaneHandover`).
@@ -24,10 +23,7 @@
 //!
 //! ## Gate
 //!
-//! `GWAE_SESSION_RESTORE=1` only. Nothing captures new jcode session ids
-//! any more (the daemon poll is gone); a restored session re-saves only the
-//! resume ids it was loaded with, and other panes respawn fresh in their cwd.
-//! Not shipped as default behavior.
+//! `GWAE_SESSION_RESTORE=1` only. Not shipped as default behavior.
 
 use std::path::{Path, PathBuf};
 
@@ -60,20 +56,6 @@ pub struct PaneRecord {
     /// respawned shell starts where the old one lived, not in `~`.
     #[serde(default)]
     pub cwd: Option<PathBuf>,
-    /// Whether this pane was created by `⌥+;` (or was the first pane's harness).
-    #[serde(default)]
-    pub is_agent: bool,
-    /// The exact harness command the pane ran, e.g. `jcode`. Restored into
-    /// `agent_cmds` so mid-session respawn semantics survive too.
-    #[serde(default)]
-    pub agent_cmd: Option<String>,
-    /// The jcode session id this pane was running. Nothing captures new
-    /// ids any more; only ids carried in from an older session file
-    /// survive re-saves. When present, the restore spawns
-    /// `<agent_cmd> --resume <id>`: exact conversation, no "most recent"
-    /// guessing, unambiguous with many panes in one directory.
-    #[serde(default)]
-    pub resume: Option<String>,
 }
 
 /// Everything a future gwae needs to resurrect this session.
@@ -172,84 +154,16 @@ pub fn pid_cwd(_pid: u32) -> Option<PathBuf> {
     None
 }
 
-/// The command a restored pane spawns.
-///
-/// jcode panes with a captured session id resume that exact conversation.
-/// Everything else (other harnesses, shells) starts fresh: resuming the
-/// wrong conversation into a pane is worse than resuming nothing.
-pub fn restore_cmd(rec: &PaneRecord) -> String {
-    match (&rec.agent_cmd, &rec.resume) {
-        (Some(cmd), Some(id)) if is_jcode_cmd(cmd) && !id.trim().is_empty() => {
-            format!("{cmd} --resume {id}")
-        }
-        (Some(cmd), _) if rec.is_agent => cmd.clone(),
-        _ => String::new(),
-    }
-}
-
-/// Whether a harness command is jcode: first token's basename, exactly.
-/// `jcode`, `/usr/local/bin/jcode`, `jcode --flag` all count; `jcoded` or
-/// another harness wrapping the word does not.
-pub fn is_jcode_cmd(cmd: &str) -> bool {
-    let first = cmd.split_whitespace().next().unwrap_or("");
-    let base = std::path::Path::new(first)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("");
-    base == "jcode"
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn rec(agent_cmd: Option<&str>, resume: Option<&str>, is_agent: bool) -> PaneRecord {
-        PaneRecord {
-            id: 1,
-            cwd: None,
-            is_agent,
-            agent_cmd: agent_cmd.map(|s| s.to_string()),
-            resume: resume.map(|s| s.to_string()),
-        }
-    }
-
     #[test]
-    fn jcode_panes_resume_their_exact_session() {
-        let r = rec(Some("jcode"), Some("session_monkey_123"), true);
-        assert_eq!(restore_cmd(&r), "jcode --resume session_monkey_123");
-    }
-
-    #[test]
-    fn full_path_jcode_still_counts() {
-        let r = rec(Some("/opt/bin/jcode"), Some("sid"), true);
-        assert_eq!(restore_cmd(&r), "/opt/bin/jcode --resume sid");
-    }
-
-    #[test]
-    fn non_jcode_harnesses_respawn_fresh_never_guess() {
-        // `--continue`-style most-recent guessing resumes the wrong
-        // conversation when two panes share a cwd; fresh is the honest
-        // degradation.
-        let r = rec(Some("claude"), Some("sid"), true);
-        assert_eq!(restore_cmd(&r), "claude");
-        let shell = rec(None, None, false);
-        assert_eq!(restore_cmd(&shell), "");
-    }
-
-    #[test]
-    fn jcode_without_a_captured_id_respawns_fresh() {
-        let r = rec(Some("jcode"), None, true);
-        assert_eq!(restore_cmd(&r), "jcode");
-    }
-
-    #[test]
-    fn lookalike_binaries_are_not_jcode() {
-        assert!(is_jcode_cmd("jcode"));
-        assert!(is_jcode_cmd("jcode --dangerously"));
-        assert!(is_jcode_cmd("/usr/local/bin/jcode"));
-        assert!(!is_jcode_cmd("jcoded"));
-        assert!(!is_jcode_cmd("myjcode"));
-        assert!(!is_jcode_cmd(""));
+    fn old_records_with_agent_fields_still_load() {
+        let text = r#"{"id":3,"cwd":"/tmp","is_agent":true,"agent_cmd":"jcode","resume":"sid"}"#;
+        let r: PaneRecord = serde_json::from_str(text).expect("old record parses");
+        assert_eq!(r.id, 3);
+        assert_eq!(r.cwd.as_deref(), Some(std::path::Path::new("/tmp")));
     }
 
     #[test]
@@ -258,7 +172,10 @@ mod tests {
         let path = dir.join("session.json");
         let state = SessionState {
             layout: gwae_layout::Layout::default(),
-            panes: vec![rec(Some("jcode"), Some("sid"), true)],
+            panes: vec![PaneRecord {
+                id: 1,
+                cwd: Some(PathBuf::from("/tmp")),
+            }],
             spawn_dir: Some(PathBuf::from("/tmp")),
         };
         let json = serialize(&state).unwrap();
