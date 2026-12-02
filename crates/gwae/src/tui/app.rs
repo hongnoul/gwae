@@ -866,12 +866,14 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                         pick.query.pop();
                                         pick.sel = 0;
                                     }
-                                    KeyCode::Enter => {
-                                        if let Some(c) = pick.current() {
+                                    KeyCode::Enter => match pick.current() {
+                                        Some(c) if pick.drill(&c) => {}
+                                        Some(c) => {
                                             chosen = Some((c.path, false));
+                                            close = true;
                                         }
-                                        close = true;
-                                    }
+                                        None => close = true,
+                                    },
                                     KeyCode::Char('s') if alt => {
                                         if let Some(c) = pick.current() {
                                             chosen = Some((c.path, true));
