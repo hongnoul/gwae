@@ -440,6 +440,7 @@ fn a_running_session_performs_the_check_and_writes_the_cache() {
     cmd.env("GWAE_UPDATE_LATEST", "99.0.0");
     cmd.arg("run");
     cmd.arg("sleep 60");
+    cmd.env("GWAE_NO_CONTROL", "1");
     let mut child = pair.slave.spawn_command(cmd).expect("spawn gwae");
     drop(pair.slave);
 

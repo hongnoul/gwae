@@ -7,7 +7,7 @@ Chrome is retro (true-black panels, functional colors) unless overridden under `
 
 | File | For |
 |---|---|
-| [`agent-fleet.toml`](agent-fleet.toml) | Running 4+ CLI agents in parallel with the minimap always on |
+| [`agent-fleet.toml`](agent-fleet.toml) | Running 4+ CLI agents in parallel |
 | [`minimal.toml`](minimal.toml) | The smallest useful config: default agent |
 | [`wide-panes.toml`](wide-panes.toml) | Half-width columns for fewer, wider agents |
 

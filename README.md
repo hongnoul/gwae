@@ -43,10 +43,9 @@ brew install hongnoul/tap/gwae
 
 | Feature | Default | What it does |
 | ------- | --- | ------------ |
-| Heads-up&nbsp;display | hold ⌥ | Live agent status minimap over standard OSC&nbsp;133 with Running, Idle, and Failed states |
-| Smart&nbsp;jump | ⌥+g | Cycles through Idle panes with Failed states ranked first |
+| Heads-up&nbsp;display | hold ⌥ | A map of every pane, shown while ⌥ is held; click a tile to focus it |
 | Hatchery | ⌥+d | Opens the spawn-directory picker to choose where the next pane process starts |
-| Agent&nbsp;selector | ⌥+Shift+; | Opens the harness picker to spawn a specific agent instead of your default choice |
+| Spawn&nbsp;command | `gwae spawn -- <cmd>` | Opens a shell pane beside focus in the running gwae and types the command into it |
 | Drag&nbsp;to&nbsp;copy | drag | Left-drag selects and copies on release via pbcopy with OSC 52 fallback for remote sessions |
 
 **When to use gwae** (and [how it compares vs tmux and herdr](docs/when-to-use.md)): running several CLI coding agents at once, tmux panes shrinking into slivers, or wanting niri's scrolling layout in the terminal.
@@ -86,19 +85,17 @@ scrolling right while every pane keeps its width.
 ⌥+b to split below. Mention ⌥+f
 (full width) and ⌥+Shift+h/j/k/l (move pane in all four directions)
 only after these work.
-5. Agents: have me press ⌥+; to spawn an agent (first press offers what
-is installed and remembers it). Confirm Cmd+V pastes text into the pane
-(native terminal paste). Mention ⌥+Shift+; (picker), ⌥+d (spawn
-directory), and gwae run "claude" (CLI start) after.
+5. Agents: have me press ⌥+; to spawn an agent (first press asks for the
+command and saves it as `agent`). Confirm Cmd+V pastes text into the pane
+(native terminal paste). Mention ⌥+d (spawn directory) and gwae run
+"claude" (CLI start) after.
 6. History: have me press ⌥ plus the up and down arrows to scroll the
 focused pane's history (add Shift for a bigger jump). Then have me
-press ⌃+⇧+K and ⌃+⇧+J for the three-line transcript scroll, noting it
-goes to the agent itself inside agent panes. Left and right arrows
+press ⌃+⇧+K and ⌃+⇧+J for the three-line transcript scroll. Left and right arrows
 always type into the pane, never scroll. Confirm history moves without
 moving focus.
-7. Stuck panes: have me hold ⌥ for the dashboard (» working, ! needs
-input, ✗ failed), then ⌥+g to jump to the neediest pane. Mention
-clicking a tile focuses it.
+7. Pane map: have me hold ⌥ for the dashboard, a map of every pane.
+Mention clicking a tile focuses it.
 8. Help and quit: show ⌥+/ (cheat sheet), ⌥+q (close pane),
 ⌥+Shift+q (quit; last pane exiting quits gwae).
 9. Health: only now, have me type exit in panes until one shell is left,

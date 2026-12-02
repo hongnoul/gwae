@@ -3,7 +3,7 @@
 //! ```toml
 //! [theme]
 //! accent = "#ff00ff"  # RGB hex
-//! running = 12        # 256-color index
+//! label = 9          # 256-color index
 //! text = "default"    # the terminal's own color for this key
 //! ```
 //!
@@ -117,12 +117,6 @@ pub struct ThemeConfig {
     pub text: Option<Color>,
     /// Override: the big block-font label in placeholder boxes.
     pub label: Option<Color>,
-    /// Override: running status tint.
-    pub running: Option<Color>,
-    /// Override: idle / wants-attention status tint.
-    pub idle: Option<Color>,
-    /// Override: failed status tint.
-    pub failed: Option<Color>,
 }
 
 /// The table form, with the retired `preset` key accepted and dropped.
@@ -137,13 +131,6 @@ struct ThemeTable {
     accent: Option<Color>,
     text: Option<Color>,
     label: Option<Color>,
-    running: Option<Color>,
-    idle: Option<Color>,
-    /// Retired: the `Done` status was removed (success at a prompt is
-    /// `idle`). Accepted and dropped so old configs keep loading.
-    #[allow(dead_code)]
-    done: Option<de::IgnoredAny>,
-    failed: Option<Color>,
 }
 
 impl<'de> Deserialize<'de> for ThemeConfig {
@@ -182,9 +169,6 @@ impl<'de> Deserialize<'de> for ThemeConfig {
                     accent: t.accent,
                     text: t.text,
                     label: t.label,
-                    running: t.running,
-                    idle: t.idle,
-                    failed: t.failed,
                 })
             }
         }
@@ -215,15 +199,6 @@ impl ThemeConfig {
         if let Some(c) = self.label {
             p.label = c.color();
         }
-        if let Some(c) = self.running {
-            p.running = c.color();
-        }
-        if let Some(c) = self.idle {
-            p.idle = c.color();
-        }
-        if let Some(c) = self.failed {
-            p.failed = c.color();
-        }
         p
     }
 }
@@ -250,14 +225,13 @@ mod tests {
             theme: ThemeConfig,
         }
         let w: W =
-            toml::from_str("[theme]\naccent = \"#ff00ff\"\nrunning = 12\ntext = \"default\"\n")
+            toml::from_str("[theme]\naccent = \"#ff00ff\"\nlabel = 12\ntext = \"default\"\n")
                 .unwrap();
         let p = w.theme.resolve();
         assert_eq!(p.accent, CColor::Rgb(0xff, 0x00, 0xff));
-        assert_eq!(p.running, CColor::Idx(12));
+        assert_eq!(p.label, CColor::Idx(12));
         assert_eq!(p.text, CColor::Default);
         assert_eq!(p.base, Palette::RETRO.base, "rest of retro is kept");
-        assert_eq!(p.failed, Palette::RETRO.failed);
     }
 
     #[test]
@@ -291,23 +265,23 @@ mod tests {
     }
 
     #[test]
-    fn retired_done_key_is_silently_ignored() {
-        // The `Done` status was removed (success at a prompt is `idle`),
-        // but a config that still tints it must keep loading rather than
-        // failing the whole file at startup.
-        #[derive(Deserialize)]
-        struct W {
-            theme: ThemeConfig,
-        }
-        let w: W = toml::from_str("[theme]\ndone = \"#00ff00\"\nidle = 11\n").unwrap();
-        let p = w.theme.resolve();
-        assert_eq!(p.idle, CColor::Idx(11), "live keys still apply");
-        assert_eq!(p.failed, Palette::RETRO.failed);
-    }
-
-    #[test]
     fn unknown_theme_key_is_a_parse_error() {
         let r = toml::from_str::<ThemeConfig>("[theme]\nacccent = \"#ff0000\"\n");
         assert!(r.is_err(), "typos must fail loudly, not paint silently");
+    }
+
+    #[test]
+    fn removed_status_tint_keys_are_parse_errors() {
+        // The status tints are no longer configurable; with
+        // deny_unknown_fields an old config naming them fails to parse.
+        #[derive(Deserialize)]
+        #[allow(dead_code)]
+        struct W {
+            theme: ThemeConfig,
+        }
+        for key in ["running", "idle", "failed", "done"] {
+            let src = format!("[theme]\n{key} = \"#ffffff\"\n");
+            assert!(toml::from_str::<W>(&src).is_err(), "{key} must be rejected");
+        }
     }
 }

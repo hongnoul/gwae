@@ -17,22 +17,7 @@ fn doctor(config_body: Option<&str>) -> String {
     doctor_with_agents(config_body, &[])
 }
 
-/// As [`doctor`], but with `agents` planted as stub executables on a pinned
-/// PATH. The agent line's wording depends on what is installed, so a case
-/// asserting on it must control PATH rather than inherit the machine's: a
-/// developer laptop has `claude` on PATH and a CI runner has nothing, and
-/// `plan` answers differently for each.
 fn doctor_with_agents(config_body: Option<&str>, agents: &[&str]) -> String {
-    doctor_with_agents_and_state(config_body, agents, None)
-}
-
-/// As [`doctor_with_agents`], but with a pre-seeded harness memory file, so
-/// cases can cover the remembered-pick paths deterministically.
-fn doctor_with_agents_and_state(
-    config_body: Option<&str>,
-    agents: &[&str],
-    state_body: Option<&str>,
-) -> String {
     // Unique per case: these tests are threads of one process, so a shared
     // directory would let cases clobber each other's config.
     static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
@@ -44,10 +29,6 @@ fn doctor_with_agents_and_state(
     std::fs::create_dir_all(dir.join("gwae")).expect("temp config dir");
     if let Some(body) = config_body {
         std::fs::write(dir.join("gwae/gwae.toml"), body).expect("write config");
-    }
-    if let Some(state) = state_body {
-        std::fs::create_dir_all(dir.join("state/gwae")).expect("temp state dir");
-        std::fs::write(dir.join("state/gwae/harness.json"), state).expect("write state");
     }
     let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_gwae"));
     cmd.arg("doctor")
@@ -120,49 +101,12 @@ fn a_valid_config_is_never_reported_as_a_problem() {
 }
 
 #[test]
-fn doctor_reports_how_the_spawn_agent_key_will_resolve() {
-    // `default_agent` failures are invisible until you press ⌥+;, so doctor
-    // has to say what that key will actually do right now.
-    let out = doctor(Some("default_agent = \"sh\"\n"));
-    assert!(out.contains("agent: sh [ok]"), "got:\n{out}");
-
-    // A configured-but-absent harness must be called out, not silently ok'd.
-    // An alternative is planted on a pinned PATH so the wording is `MISSING
-    // ...; will offer ...` on every machine, installed agents or none.
-    let out = doctor_with_agents(
-        Some("default_agent = \"gwae-no-such-agent-xyz\"\n"),
-        &["codex"],
-    );
-    assert!(
-        out.contains("MISSING \"gwae-no-such-agent-xyz\""),
-        "got:\n{out}"
-    );
-
-    // Unset is a normal state now, not an error: the gateway handles it.
-    let out = doctor(Some("startup_panes = 1\n"));
-    assert!(out.contains("agent:"), "got:\n{out}");
-    assert!(!out.contains("MISSING"), "got:\n{out}");
-}
-
-#[test]
-fn doctor_names_a_dead_override_even_when_memory_covers_it() {
-    // Memory keeps ⌥+; working, so this is not MISSING, but the broken pin
-    // must still be visible rather than sitting silently in the config.
-    let out = doctor_with_agents_and_state(
-        Some("default_agent = \"gwae-no-such-agent-xyz\"\n"),
-        &["codex"],
-        Some("{\"last\":\"codex\",\"mru\":[\"codex\"],\"custom\":[]}"),
-    );
-    assert!(
-        out.contains("codex [remembered]") && out.contains("gwae-no-such-agent-xyz"),
-        "got:\n{out}"
-    );
-    assert!(!out.contains("MISSING"), "memory covers it; got:\n{out}");
-
-    // And a live override still reports plain ok, not remembered.
-    let out = doctor_with_agents(Some("default_agent = \"sh\"\n"), &[]);
-    assert!(out.contains("agent: sh [ok]"), "got:\n{out}");
-    assert!(!out.contains("remembered"), "got:\n{out}");
+fn doctor_has_no_agent_line() {
+    // The agent step is gone: `⌥+;` types the `agent` key or prompts for it.
+    for body in ["agent = \"sh\"\n", "startup_panes = 1\n"] {
+        let out = doctor(Some(body));
+        assert!(!out.contains("agent:"), "got:\n{out}");
+    }
 }
 
 #[test]

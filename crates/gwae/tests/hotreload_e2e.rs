@@ -115,6 +115,7 @@ impl Session {
         cmd.env("HOME", &dir);
         cmd.arg("run");
         cmd.arg(pane_cmd);
+        cmd.env("GWAE_NO_CONTROL", "1");
         let child = pair.slave.spawn_command(cmd).expect("spawn gwae");
         drop(pair.slave);
 
@@ -510,6 +511,7 @@ fn reload_does_nothing_unless_it_is_enabled() {
     cmd.env("SHELL", "/bin/sh");
     cmd.arg("run");
     cmd.arg("sh -i");
+    cmd.env("GWAE_NO_CONTROL", "1");
     let mut child = pair.slave.spawn_command(cmd).expect("spawn");
     drop(pair.slave);
     let mut writer = pair.master.take_writer().expect("writer");
@@ -699,28 +701,25 @@ fn a_picked_spawn_directory_survives_a_reload() {
 /// An `⌥+;` agent pane must come through a reload as the *same live harness*.
 ///
 /// This is the case the whole feature is for: the reason restarting hurts is
-/// that it kills agents mid-task. `default_agent` points at `cat` here, which
+/// that it kills agents mid-task. `agent` points at `cat` here, which
 /// is a stand-in with the two properties that matter — it is long-lived and
 /// it is identifiable in the process table.
 ///
-/// Note what this does *not* claim. `is_agent` is carried in the handover,
-/// but a pane whose process exits is closed rather than respawned, so the
-/// flag never resurrects a dead harness. The guarantee is that the running
-/// one is never interrupted.
+/// The pane is a shell with the agent typed in, so the harness is a child of
+/// the pane's shell, not of gwae.
+///
+/// The guarantee is that the running harness is never interrupted.
 #[test]
 fn an_agent_pane_survives_a_reload_as_the_same_process() {
     let mut s = Session::start("sh -i");
-    std::fs::write(
-        s.dir.join("gwae/gwae.toml"),
-        "default_agent = \"/bin/cat\"\n",
-    )
-    .expect("config with an identifiable agent");
+    std::fs::write(s.dir.join("gwae/gwae.toml"), "agent = \"/bin/cat\"\n")
+        .expect("config with an identifiable agent");
     // The TUI picks config edits up on a poll, so give the reload a moment
     // to land before the spawn key: otherwise the press resolves against
     // the pre-edit config.
     std::thread::sleep(Duration::from_secs(2));
 
-    // ⌥+; opens a column running the configured harness directly.
+    // ⌥+; opens a shell column with the configured agent typed in.
     s.writer.write_all(b"\x1b;").expect("spawn agent");
     s.writer.flush().expect("flush");
     std::thread::sleep(Duration::from_secs(4));
@@ -779,15 +778,26 @@ fn agent_children(parent: u32) -> Vec<String> {
         .output()
         .expect("ps");
     let text = String::from_utf8_lossy(&out.stdout);
-    let mut pids: Vec<String> = text
+    let rows: Vec<(String, String, String)> = text
         .lines()
         .filter_map(|l| {
             let mut f = l.split_whitespace();
-            let pid = f.next()?;
-            let ppid = f.next()?;
-            let cmd = f.next()?;
-            (ppid == parent.to_string() && cmd.ends_with("cat")).then(|| pid.to_string())
+            Some((
+                f.next()?.to_string(),
+                f.next()?.to_string(),
+                f.next()?.to_string(),
+            ))
         })
+        .collect();
+    let shells: Vec<&String> = rows
+        .iter()
+        .filter(|(_, ppid, _)| *ppid == parent.to_string())
+        .map(|(pid, _, _)| pid)
+        .collect();
+    let mut pids: Vec<String> = rows
+        .iter()
+        .filter(|(_, ppid, cmd)| shells.contains(&ppid) && cmd.ends_with("cat"))
+        .map(|(pid, _, _)| pid.clone())
         .collect();
     pids.sort();
     pids

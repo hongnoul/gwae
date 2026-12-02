@@ -9,7 +9,6 @@ use crate::config::Config;
 use crate::select::Selection;
 use crate::theme::Palette;
 
-use super::chrome::{draw_edge_ticks, draw_minimap};
 use super::input::focused_pane;
 use super::pty::PtyPane;
 use super::Rect;
@@ -693,18 +692,6 @@ pub(crate) fn render_frame_with_images(
     if !canvas.is_empty() {
         canvas.flush(out);
     }
-    // Chrome dispatch: overlay / edge ticks only. The bottom reserved row has
-    // been removed; status is via the centered Alt HUD/minimap (drawn in
-    // run_tui) and legacy overlay/edge_ticks modes here.
-    match mm.mode {
-        crate::config::MinimapMode::Overlay => {
-            draw_minimap(out, cols, rows, layout, mm, pal);
-        }
-        crate::config::MinimapMode::EdgeTicks => {
-            draw_edge_ticks(out, cols, rows, layout, mm, pal);
-        }
-        crate::config::MinimapMode::Off => {}
-    }
     // Paint the focused pane's text cursor as a kitty-style block: inverse
     // video on top of the pane's own cell so it reads exactly like the native
     // terminal cursor. Only when the emulator's cursor is visible and live
@@ -1022,9 +1009,6 @@ pub(crate) mod tests {
     pub(crate) fn pal_accent(accent: CColor) -> Palette {
         Palette {
             accent,
-            running: CColor::Rgb(0x89, 0xb4, 0xfa),
-            idle: CColor::Rgb(0xfa, 0xb3, 0x87),
-            failed: CColor::Rgb(0xf3, 0x8b, 0xa8),
             ..Palette::default()
         }
     }
@@ -1039,9 +1023,6 @@ pub(crate) mod tests {
             accent,
             overlay,
             label: CColor::Rgb(0x58, 0x5b, 0x70),
-            running: CColor::Rgb(0x89, 0xb4, 0xfa),
-            idle: CColor::Rgb(0xfa, 0xb3, 0x87),
-            failed: CColor::Rgb(0xf3, 0x8b, 0xa8),
             ..Palette::default()
         }
     }
@@ -1049,7 +1030,6 @@ pub(crate) mod tests {
     pub(crate) fn no_map() -> crate::config::Minimap {
         crate::config::Minimap {
             show: false,
-            mode: crate::config::MinimapMode::Overlay,
             ..Default::default()
         }
     }
@@ -1085,8 +1065,6 @@ pub(crate) mod tests {
             }
             .pty_size(38, 10),
             alive: true,
-            last_output: std::time::Instant::now(),
-            saw_osc133: false,
             graphics_stream: Default::default(),
             graphics: Default::default(),
             legacy_images: Default::default(),
@@ -1193,8 +1171,6 @@ pub(crate) mod tests {
             }
             .pty_size(gc, gr),
             alive: true,
-            last_output: std::time::Instant::now(),
-            saw_osc133: false,
             graphics_stream: Default::default(),
             graphics: Default::default(),
             legacy_images: Default::default(),
@@ -1295,8 +1271,6 @@ pub(crate) mod tests {
             }
             .pty_size(40, 12),
             alive: true,
-            last_output: std::time::Instant::now(),
-            saw_osc133: false,
             graphics_stream: Default::default(),
             graphics: Default::default(),
             legacy_images: Default::default(),

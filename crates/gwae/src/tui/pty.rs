@@ -1,6 +1,6 @@
 //! PTY pane ownership: types, spawning, adoption, teardown, sync (verbatim move from `tui/mod.rs`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::mpsc::Sender;
 use std::time::Instant;
@@ -14,7 +14,6 @@ use super::render::column_grid_sizes;
 use crate::config::Config;
 use crate::geometry::CellPixels;
 
-use super::shell::agent_gateway_cmd;
 use super::shell::default_shell;
 use super::shell::shell_split;
 
@@ -91,7 +90,6 @@ pub enum PaneProc {
 }
 
 impl PaneProc {
-    #[allow(dead_code)]
     pub fn process_id(&self) -> Option<u32> {
         match self {
             PaneProc::Owned(c) => c.process_id(),
@@ -131,11 +129,6 @@ pub struct PtyPane {
     /// font changes that do not alter character rows or columns.
     pub pty_size: PtySize,
     pub alive: bool,
-    /// When the pane last emitted any output (activity heuristic).
-    pub last_output: Instant,
-    /// True once the child has spoken OSC 133; from then on the explicit
-    /// protocol owns the status and the activity heuristic stands down.
-    pub saw_osc133: bool,
     pub graphics_stream: crate::graphics_stream::Stream,
     pub graphics: crate::graphics::Graphics,
     pub legacy_images: crate::graphics_host::Legacy,
@@ -267,48 +260,69 @@ pub(crate) enum PaneMsg {
     Output(PaneId, Vec<u8>),
     Exited(PaneId),
     Input(crossterm::event::Event),
+    Control(crate::control::ControlRequest),
 }
 
-/// Every descendant of `root`, deepest first, as reported by `ps`.
+/// Every process in the session led by `leader`, except the leader itself.
 ///
-/// Returned deepest-first so a caller can signal children before their
-/// parents: killing a parent first can leave a grandchild reparented to init
-/// and unreachable by the time we get to it.
+/// A pane's child is spawned on a PTY slave as a session leader, so its session
+/// id is its own pid, and everything the pane starts inherits that session:
+/// foreground commands, `cmd &` (job control gives it a *new process group*,
+/// but not a new session), `nohup cmd &` (nohup only ignores SIGHUP), and
+/// whole supervisor/worker trees built from those. Orphans that were
+/// reparented to init keep their session too, which a parent-link walk loses.
+///
+/// What is deliberately *not* returned: a process that called `setsid(2)`.
+/// Starting a new session is the POSIX way to say "I am leaving this terminal"
+/// (it is how tmux, ssh ControlMaster, gpg-agent, language-server daemons and
+/// the shared jcode server detach). tmux and screen honour it by only hanging
+/// up the pane's session; an earlier version of this walk followed `ppid`
+/// links instead and SIGKILLed such daemons whenever the pane that happened to
+/// start them closed, which took every other pane's shared server down with
+/// it.
+///
+/// Membership is read with `getsid(2)` per pid from a `ps` snapshot because
+/// macOS `ps -o sess` reports a kernel pointer, not a session id.
 #[cfg(unix)]
-pub(crate) fn descendants(root: u32) -> Vec<u32> {
+pub(crate) fn session_members(leader: u32) -> Vec<u32> {
     let Ok(out) = std::process::Command::new("ps")
-        .args(["-Ao", "pid=,ppid="])
+        .args(["-Ao", "pid="])
         .output()
     else {
         return Vec::new();
     };
     let text = String::from_utf8_lossy(&out.stdout);
-    let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
-    for line in text.lines() {
-        let mut it = line.split_whitespace();
-        if let (Some(Ok(pid)), Some(Ok(ppid))) = (
-            it.next().map(str::parse::<u32>),
-            it.next().map(str::parse::<u32>),
-        ) {
-            children.entry(ppid).or_default().push(pid);
+    let pids = text
+        .lines()
+        .filter_map(|l| l.trim().parse::<u32>().ok())
+        .collect::<Vec<_>>();
+    members_of_session(leader, &pids, |pid| {
+        // Safety: `getsid(2)` only reads kernel state; a pid that has exited
+        // since the snapshot returns -1 (ESRCH) and is skipped.
+        let sid = unsafe { libc::getsid(pid as libc::pid_t) };
+        (sid > 0).then_some(sid as u32)
+    })
+}
+
+/// Pure core of [`session_members`]: filter `pids` to those whose session id
+/// (per `sid_of`) is `leader`, excluding the leader and pid 0/1.
+#[cfg(unix)]
+fn members_of_session(leader: u32, pids: &[u32], sid_of: impl Fn(u32) -> Option<u32>) -> Vec<u32> {
+    // A pane root is never init; refusing leader <= 1 means a bogus id can
+    // never turn this into "every process in session 1".
+    if leader <= 1 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for &pid in pids {
+        if pid <= 1 || pid == leader || out.contains(&pid) {
+            continue;
+        }
+        if sid_of(pid) == Some(leader) {
+            out.push(pid);
         }
     }
-    // Breadth-first from the root, then reverse: parents are discovered
-    // before their children, so reversing yields deepest-first.
-    let mut order = Vec::new();
-    let mut queue = vec![root];
-    while let Some(p) = queue.pop() {
-        for &c in children.get(&p).into_iter().flatten() {
-            // `ps` is a snapshot of a tree that cannot contain cycles, but
-            // guard anyway: a PID that somehow repeats must not spin here.
-            if c != root && !order.contains(&c) {
-                order.push(c);
-                queue.push(c);
-            }
-        }
-    }
-    order.reverse();
-    order
+    out
 }
 
 /// Terminate a pane and everything it left running.
@@ -316,12 +330,14 @@ pub(crate) fn descendants(root: u32) -> Vec<u32> {
 /// `Child::kill` signals only the process gwae spawned. That is enough for
 /// the common cases (the shell's own foreground and background jobs die with
 /// it, because they share its process group and get the hangup), but it is
-/// *not* enough for a job that deliberately escaped: `nohup cmd &`, a daemon
-/// that called `setsid`, or anything else sitting in its own process group.
+/// *not* enough for a job that left the pane's process group without leaving
+/// its session: `nohup cmd &`, or `cmd &` under job control.
 /// Those survived a force-quit and kept running invisibly after the window
 /// they belonged to was gone, which is exactly the "I quit gwae, why is this
 /// still running" case. Quitting is documented as terminating everything in
-/// the panes, so walk the real process tree and signal each descendant too.
+/// the panes, so signal every process in the pane's session too. Processes
+/// that called `setsid` to start their own session are left alone, the same
+/// contract tmux and screen keep (see [`session_members`]).
 ///
 /// SIGKILL, not SIGTERM: this path is only ever reached from an explicit,
 /// already-confirmed teardown (force quit, or closing a pane), where the
@@ -330,11 +346,10 @@ pub(crate) fn descendants(root: u32) -> Vec<u32> {
 pub(crate) fn kill_pane_tree(child: &mut PaneProc) {
     #[cfg(unix)]
     {
-        // Collect descendants *before* killing the root: once the root is
-        // gone its children are reparented to init and the link that
-        // identifies them as ours is lost.
+        // Snapshot the session *before* killing the root, so the list is
+        // taken while the leader still pins the session id.
         let root = child.process_id();
-        let kids = root.map(descendants).unwrap_or_default();
+        let kids = root.map(session_members).unwrap_or_default();
         if let Some(p) = root {
             // The pane's own jobs live in its process group (it is a session
             // leader on a PTY). Signal the group first: that reaches jobs the
@@ -379,6 +394,21 @@ pub(crate) fn spawn_pane(
     cell_pixels: CellPixels,
     host_cols: u16,
 ) -> Result<PtyPane, String> {
+    spawn_pane_env(id, cmd, &[], gw, gh, tx, cwd, cell_pixels, host_cols)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_pane_env(
+    id: PaneId,
+    cmd: &str,
+    extra_env: &[(String, String)],
+    gw: u16,
+    gh: u16,
+    tx: Sender<PaneMsg>,
+    cwd: Option<&std::path::Path>,
+    cell_pixels: CellPixels,
+    host_cols: u16,
+) -> Result<PtyPane, String> {
     let pty = native_pty_system();
     let size = cell_pixels.pty_size(gw, gh);
     let pair = pty.openpty(size).map_err(|e| format!("openpty: {e}"))?;
@@ -403,10 +433,16 @@ pub(crate) fn spawn_pane(
     if let Some(dir) = cwd {
         cb.cwd(dir);
     }
+    for (k, v) in extra_env {
+        cb.env(k, v);
+    }
     cb.env("GWAE_PANE", id.to_string());
     cb.env("TERM", "xterm-256color");
     if host_cols > 0 {
         cb.env("GWAE_HOST_COLS", host_cols.to_string());
+    }
+    if let Some(sock) = crate::control::own_socket() {
+        cb.env(crate::control::SOCKET_ENV, sock);
     }
     let child = slave.spawn_command(cb).map_err(|e| format!("spawn: {e}"))?;
     drop(slave);
@@ -448,8 +484,6 @@ pub(crate) fn spawn_pane(
         grid: Vt100Grid::new(GridSize { cols: gw, rows: gh }),
         pty_size: size,
         alive: true,
-        last_output: Instant::now(),
-        saw_osc133: false,
         graphics_stream: Default::default(),
         graphics: Default::default(),
         legacy_images: Default::default(),
@@ -457,6 +491,31 @@ pub(crate) fn spawn_pane(
         promote_streak: 0,
         image_activity: None,
     })
+}
+
+/// Spawn a plain shell pane, then queue `input` plus a newline on its tty in
+/// one write, exactly as if typed. The shell reads it once its line editor
+/// is up; nothing waits for readiness and nothing is quoted or hidden.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn spawn_shell_with_input(
+    id: PaneId,
+    input: &str,
+    extra_env: &[(String, String)],
+    gw: u16,
+    gh: u16,
+    tx: Sender<PaneMsg>,
+    cwd: Option<&std::path::Path>,
+    cell_pixels: CellPixels,
+    host_cols: u16,
+) -> Result<PtyPane, String> {
+    let mut pane = spawn_pane_env(id, "", extra_env, gw, gh, tx, cwd, cell_pixels, host_cols)?;
+    let mut line = input.as_bytes().to_vec();
+    line.push(b'\n');
+    pane.writer
+        .write_all(&line)
+        .and_then(|_| pane.writer.flush())
+        .map_err(|e| format!("typeahead: {e}"))?;
+    Ok(pane)
 }
 
 /// Rebuild a pane around a PTY master fd inherited from the previous image of
@@ -540,8 +599,6 @@ pub(crate) fn adopt_pane(
             pixel_height: 0,
         },
         alive: true,
-        last_output: Instant::now(),
-        saw_osc133: false,
         graphics_stream: Default::default(),
         graphics: Default::default(),
         legacy_images: Default::default(),
@@ -736,8 +793,7 @@ pub(crate) fn sync_panes(
     panes: &mut HashMap<PaneId, PtyPane>,
     tx: &Sender<PaneMsg>,
     geometry: (GridSize, CellPixels),
-    agent_panes: &HashSet<PaneId>,
-    agent_cmds: &HashMap<PaneId, String>,
+    typeahead: &mut HashMap<PaneId, crate::control::SpawnSpec>,
     cwd: Option<&std::path::Path>,
     focused_cwd: Option<&std::path::Path>,
     cfg: &Config,
@@ -759,26 +815,31 @@ pub(crate) fn sync_panes(
             false
         }
     });
-    // Spawn missing panes. A pane with a resolved harness command runs it
-    // directly (the `⌥+;` overlay and the fast paths); an agent pane with
-    // none runs the gateway, which resolves, maybe prompts, and execs the
-    // result, so the pane's process ends up *being* the harness.
-    // Resolving inside the pane (rather than here) is what lets the "not
-    // installed" case be a real interactive screen instead of a toast.
+    // Spawn missing panes. Every pane is a shell; a queued spec (from `⌥+;`
+    // or `gwae spawn`) types its line into the new shell once.
     for (pid, size) in pane_grid_sizes(layout, geometry.0, cfg) {
         if panes.contains_key(&pid) {
             continue;
         }
-        let cmd = if let Some(direct) = agent_cmds.get(&pid) {
-            direct.clone()
-        } else if agent_panes.contains(&pid) {
-            agent_gateway_cmd()
-        } else {
-            String::new()
-        };
+        if let Some(spec) = typeahead.remove(&pid) {
+            let pane = spawn_shell_with_input(
+                pid,
+                &spec.input,
+                &spec.env,
+                size.cols,
+                size.rows,
+                tx.clone(),
+                spec.cwd.as_deref().or(focused_cwd).or(cwd),
+                geometry.1,
+                geometry.0.cols,
+            )?;
+            panes.insert(pid, pane);
+            tracing::debug!(pid, "spawned shell with typeahead");
+            continue;
+        }
         let pane = spawn_pane(
             pid,
-            &cmd,
+            "",
             size.cols,
             size.rows,
             tx.clone(),
@@ -796,6 +857,83 @@ pub(crate) fn sync_panes(
 #[cfg(unix)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_membership_is_by_sid_not_ancestry() {
+        // 100 leads the pane session. 101 is a job, 102 a nohupped orphan
+        // reparented to init (still sid 100), 200 a setsid daemon the pane
+        // started (own session), 1 is init.
+        let sids = [(1, 1), (100, 100), (101, 100), (102, 100), (200, 200)];
+        let sid_of = |pid| sids.iter().find(|(p, _)| *p == pid).map(|(_, s)| *s);
+        let pids: Vec<u32> = sids.iter().map(|(p, _)| *p).collect();
+        assert_eq!(members_of_session(100, &pids, sid_of), vec![101, 102]);
+    }
+
+    #[test]
+    fn session_membership_refuses_init_and_vanished_pids() {
+        let pids = [1, 5, 6];
+        // Session 1 must never expand to "everything init leads".
+        assert!(members_of_session(1, &pids, |_| Some(1)).is_empty());
+        assert!(members_of_session(0, &pids, |_| Some(0)).is_empty());
+        // A pid that exited between `ps` and `getsid` (None) is skipped.
+        assert_eq!(
+            members_of_session(5, &pids, |p| (p == 6).then_some(5)),
+            vec![6]
+        );
+    }
+
+    #[test]
+    fn live_setsid_child_is_outside_our_session() {
+        use std::os::unix::process::CommandExt;
+        // Lead a fresh session so the test owns an isolated sid, then start
+        // one plain child (same session) and one setsid child (new session).
+        let mut leader = std::process::Command::new("/bin/sh");
+        leader.args([
+            "-c",
+            "sleep 30 & perl -MPOSIX -e 'fork and exit; setsid() or die; exec @ARGV' sleep 31 & wait",
+        ]);
+        unsafe {
+            leader.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+        let mut leader = leader.spawn().unwrap();
+        let lpid = leader.id();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while session_members(lpid).is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        // Give the setsid child time to fork, detach, and exec.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let members = session_members(lpid);
+        let daemon = std::process::Command::new("pgrep")
+            .args(["-f", "^sleep 31$"])
+            .output()
+            .ok()
+            .and_then(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .trim()
+                    .parse::<u32>()
+                    .ok()
+            });
+        unsafe {
+            libc::kill(-(lpid as libc::pid_t), libc::SIGKILL);
+            if let Some(d) = daemon {
+                libc::kill(d as libc::pid_t, libc::SIGKILL);
+            }
+        }
+        let _ = leader.wait();
+        let daemon = daemon.expect("setsid child never started");
+        assert!(
+            !members.is_empty(),
+            "the plain job is in the leader's session"
+        );
+        assert!(
+            !members.contains(&daemon),
+            "a setsid daemon left the session and must not be reaped"
+        );
+    }
 
     #[test]
     fn owned_and_inherited_pty_resize_preserve_pixel_dimensions() {
@@ -866,8 +1004,6 @@ mod tests {
                 grid: Vt100Grid::new(GridSize { cols: 80, rows: 24 }),
                 pty_size: size,
                 alive: true,
-                last_output: Instant::now(),
-                saw_osc133: false,
                 graphics_stream: Default::default(),
                 graphics: Default::default(),
                 legacy_images: Default::default(),
@@ -944,8 +1080,6 @@ mod tests {
                 }),
                 pty_size: size,
                 alive: true,
-                last_output: Instant::now(),
-                saw_osc133: false,
                 graphics_stream: Default::default(),
                 graphics: Default::default(),
                 legacy_images: Default::default(),
@@ -1028,7 +1162,6 @@ mod tests {
         use gwae_term::{Size as GridSize, TermGrid, Vt100Grid};
         use std::io::Write;
         use std::sync::{Arc, Mutex};
-        use std::time::Instant;
 
         #[derive(Clone, Default)]
         struct Replies(Arc<Mutex<Vec<u8>>>);
@@ -1066,8 +1199,6 @@ mod tests {
                     }
                     .pty_size(20, 10),
                     alive: true,
-                    last_output: Instant::now(),
-                    saw_osc133: false,
                     graphics_stream: Default::default(),
                     graphics: Default::default(),
                     legacy_images: Default::default(),

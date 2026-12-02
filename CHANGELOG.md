@@ -6,6 +6,42 @@ changelog, updated per PR). The format is based on
 
 ## [Unreleased]
 
+### Removed
+- **Agent status is gone.** The OSC 133 scan, the output-activity heuristic,
+  and the jcode daemon poll were unreliable, and the poll used an
+  unofficial interface. `⌥+g` smart jump is removed and `⌥+g` now reaches
+  the pane. Dashboard tiles are blank squares (focused tile in the accent
+  color) with no footer, and the destructive picker uses the accent color.
+  Removed config: `[theme] running`, `idle`, `failed` and `[minimap] mode =
+  "overlay"` / `"edge_ticks"`. A config still setting them fails to parse
+  and gwae falls back to defaults: delete those lines (or set `mode =
+  "off"`). `minimap.show_counts` and `minimap.max_width` are ignored. Pane
+  status is no longer stored in reload/session data, so reloading into a
+  pre-purge build starts panes fresh. Revert point: tag
+  `pre-status-purge`.
+- **Agents are just commands typed into a shell.** Harness detection, the
+  `⌥+⇧+;` picker, and agent pane tracking are gone. `⌥+;` opens a shell and
+  types the `agent` key (renamed from `default_agent`), asking for it once
+  when unset. The first pane is a plain shell unless a startup command is
+  set. Restored sessions bring every pane back as a shell in its saved cwd,
+  without `--resume`. `⌃+⇧+J/K` always scrolls gwae's history.
+
+### Added
+- **`gwae spawn -- <cmd>`** opens a shell pane beside the focused one in the
+  running gwae and types the command into it. Focus stays where it was.
+
+### Fixed
+- **Closing a pane no longer kills shared daemons it happened to start.**
+  Teardown used to SIGKILL every `ppid` descendant of the pane, so a
+  `setsid` daemon whose parent was still in the pane died with it. The
+  shared jcode server is exactly that shape: the first jcode client to find
+  no server spawns one, so closing that pane dropped every other pane's
+  connection and they all "reloaded" onto a replacement. Reaping is now by
+  session (`getsid`): everything in the pane's session dies (foreground
+  work, `cmd &`, `nohup cmd &`, and orphans already reparented to init,
+  which the old walk missed), while anything that called `setsid` to start
+  its own session is left alone, the same contract tmux and screen keep.
+
 ## [1.9.0] - 2026-11-23
 
 ### Changed

@@ -6,8 +6,8 @@ gwae exists for people who run several coding agents (Claude Code, Jcode, Codex 
 
 Key facts:
 
-- Single process, no daemon, no socket, no attach/detach. Persistence is each agent harness's own `--resume`; for unattended long-running work, run tmux inside a gwae pane.
-- Agent dashboard with zero instrumentation: panes speak standard OSC 133. Hold Option for a minimap tinted by agent status (Running / Idle / Failed); Option+g smart-jumps to the pane that needs you.
+- Single process, no daemon, no attach/detach. Persistence is each agent harness's own `--resume`; for unattended long-running work, run tmux inside a gwae pane.
+- Pane map: hold Option for a minimap of every pane; click a tile to focus it.
 - macOS native: `pbcopy` clipboard, CoreGraphics Option-key poll, macOS focus fixes.
 - Quantized scroll: the viewport rests only on column boundaries, so the grid paints pixel-identically in every scroll state.
 - Kitty graphics passthrough: images and agent screenshots render inside their pane.

@@ -2,11 +2,10 @@
 //!
 //! gwae paints its own chrome colors rather than inheriting the terminal
 //! scheme: true-black panels with high-contrast functional colors (white
-//! focus, blue running, amber idle, red failed). Any key can be
+//! focus, gray skeleton frames). Any key can be
 //! overridden under `[theme]` in the config file (see `theme::ThemeConfig`);
 //! there are no presets and no picker.
 
-use gwae_layout::PaneStatus;
 use gwae_term::CColor;
 
 /// Every color gwae paints as chrome.
@@ -31,12 +30,6 @@ pub struct Palette {
     /// Brighter than the unfocused frame chrome so it stays readable
     /// while frames recede.
     pub label: CColor,
-    /// Pane status: running (OSC 133 command in flight).
-    pub running: CColor,
-    /// Pane status: idle / wants attention.
-    pub idle: CColor,
-    /// Pane status: failed (last command exited non-zero).
-    pub failed: CColor,
 }
 
 const fn rgb(hex: u32) -> CColor {
@@ -66,9 +59,6 @@ impl Palette {
         accent: rgb(0xffffff),
         text: rgb(0xffffff),
         label: rgb(0x808080),
-        running: rgb(0x0090ff),
-        idle: rgb(0xffb000),
-        failed: rgb(0xff0000),
     };
 
     /// The tint used for minimap tiles: the status color at 60% intensity, so
@@ -87,18 +77,6 @@ impl Palette {
             other => other,
         }
     }
-
-    /// Full-intensity tint for a pane status. `Plain` (no claim) reuses
-    /// the neutral skeleton overlay so it never reads as healthy or sick.
-    pub fn status(&self, s: PaneStatus) -> CColor {
-        use PaneStatus as S;
-        match s {
-            S::Plain => self.overlay,
-            S::Running => self.running,
-            S::Idle => self.idle,
-            S::Failed => self.failed,
-        }
-    }
 }
 
 #[cfg(test)]
@@ -114,12 +92,14 @@ mod tests {
         assert_eq!(p.base, CColor::Rgb(0, 0, 0));
         assert_eq!(p.surface, CColor::Rgb(0, 0, 0));
         assert_eq!(p.text, CColor::Rgb(0xff, 0xff, 0xff));
-        // Functional colors are explicit RGB, one distinct hue per meaning.
-        for c in [p.overlay, p.accent, p.label, p.running, p.idle, p.failed] {
+        // Functional colors are explicit RGB.
+        for c in [p.overlay, p.accent, p.label] {
             assert!(matches!(c, CColor::Rgb(..)), "{c:?} is not an RGB color");
         }
-        assert_ne!(p.accent, p.running, "focus and running must differ");
-        assert_ne!(p.idle, p.failed, "idle and failed must differ");
+        assert_ne!(
+            p.accent, p.overlay,
+            "focused and unfocused tiles must differ"
+        );
     }
 
     #[test]

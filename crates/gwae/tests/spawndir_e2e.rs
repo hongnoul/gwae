@@ -66,6 +66,7 @@ impl Session {
         }
         cmd.arg("run");
         cmd.arg(pane_cmd);
+        cmd.env("GWAE_NO_CONTROL", "1");
         let child = pair.slave.spawn_command(cmd).expect("spawn gwae");
         drop(pair.slave);
 
@@ -370,7 +371,7 @@ fn assert_same_session_scaffold_is_pickable(relative: &str, visible_label: &str)
     std::fs::create_dir_all(root.join("search-elsewhere")).unwrap();
     let mut s = Session::start(
         &root,
-        "default_agent = \"/bin/sh\"\nagent_dir = \"~/workspace\"\nagent_dir_roots = [\"~/search-elsewhere\"]\n",
+        "agent = \"/bin/sh\"\nagent_dir = \"~/workspace\"\nagent_dir_roots = [\"~/search-elsewhere\"]\n",
         "sleep 60",
         &root,
         &[],
@@ -522,7 +523,7 @@ fn an_agent_spawned_after_a_cd_opens_in_the_focused_cwd() {
         // `/bin/sh` as the default harness keeps `\u{23}+;` on the direct-spawn
         // fast path (no picker), and a bare shell is a plain agent pane whose
         // cwd can be changed by typing.
-        "default_agent = \"/bin/sh\"\nspawn_in_focused_cwd = true\n",
+        "agent = \"/bin/sh\"\nspawn_in_focused_cwd = true\n",
         // A bare shell first pane: it must process the cd below (a
         // non-interactive command like `sleep` ignores stdin).
         "sh",
@@ -569,7 +570,7 @@ fn the_focused_cwd_follow_can_be_turned_off() {
     let script = probe_script(&root, "where");
     let mut s = Session::start(
         &root,
-        "default_agent = \"/bin/sh\"\nspawn_in_focused_cwd = false\n",
+        "agent = \"/bin/sh\"\nspawn_in_focused_cwd = false\n",
         "sh",
         &root,
         &[],

@@ -2,7 +2,7 @@
 //! `startup_hud`, driven through a real PTY running the real binary.
 //!
 //! Both keys are only observable at init: `startup_command` decides what the
-//! very first pane execs (replacing the agent harness/gateway), and
+//! very first pane execs (instead of a shell), and
 //! `startup_hud` decides whether the cheat-sheet flashes before the user has
 //! pressed anything. Neither can be seen from a unit test of the config, so
 //! these tests read the bytes the binary actually paints on its first frames.
@@ -26,7 +26,7 @@ struct Session {
 
 impl Session {
     /// Launch `gwae` with no subcommand (so nothing more specific than the
-    /// config can claim pane 1.1) in a throwaway HOME/XDG root.
+    /// config can claim the first pane) in a throwaway HOME/XDG root.
     fn start(config: &str) -> Session {
         static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
         let root = std::env::var_os("JCODE_SCRATCH_DIR")
@@ -77,6 +77,7 @@ impl Session {
         cmd.env("GWAE_NO_UPDATE_CHECK", "1");
         cmd.env("GWAE_LOG", "off");
         cmd.env("GWAE_NO_NATIVE_MODIFIERS", "1");
+        cmd.env("GWAE_NO_CONTROL", "1");
         let child = pair.slave.spawn_command(cmd).expect("spawn gwae");
         drop(pair.slave);
 
@@ -144,7 +145,7 @@ fn startup_command_runs_in_pane_one_with_tildes_expanded() {
     let text = s.wait_for(15, |t| t.contains("STUBTOOL"));
     assert!(
         text.contains("STUBTOOL"),
-        "configured startup_command owns pane 1.1; got:\n{text:?}"
+        "configured startup_command owns the first pane; got:\n{text:?}"
     );
     let home = s.dir.display().to_string();
     // A quarter-width pane wraps the long path across rows, and the chrome
@@ -160,26 +161,26 @@ fn startup_command_runs_in_pane_one_with_tildes_expanded() {
 }
 
 #[test]
-fn startup_hud_false_suppresses_the_launch_cheat_sheet() {
-    // Opt-out: a clean first screen, with no key pressed to dismiss it.
-    let mut s = Session::start("startup_hud = false\nstartup_command = \"stub-tool\"\n");
+fn startup_hud_defaults_to_no_launch_cheat_sheet() {
+    // Default: a clean first screen, with no key pressed to dismiss it.
+    let mut s = Session::start("startup_command = \"stub-tool\"\n");
     let text = s.wait_for(15, |t| t.contains("STUBTOOL"));
     assert!(
         !hud_showing(&text),
-        "startup_hud = false paints no cheat-sheet; got:\n{text:?}"
+        "default launch paints no cheat-sheet; got:\n{text:?}"
     );
 }
 
 #[test]
-fn startup_hud_defaults_to_showing_the_cheat_sheet() {
-    // The control for the test above: without the opt-out the flash is still
-    // there, so a passing suppression test cannot be a false positive from
-    // the HUD having been removed or renamed.
-    let mut s = Session::start("startup_command = \"stub-tool\"\n");
+fn startup_hud_true_shows_the_cheat_sheet() {
+    // The control for the test above: with the opt-in the flash appears, so a
+    // passing suppression test cannot be a false positive from the HUD having
+    // been removed or renamed.
+    let mut s = Session::start("startup_hud = true\nstartup_command = \"stub-tool\"\n");
     let text = s.wait_for(15, hud_showing);
     assert!(
         hud_showing(&text),
-        "default launch still flashes the cheat-sheet; got:\n{text:?}"
+        "startup_hud = true flashes the cheat-sheet; got:\n{text:?}"
     );
 }
 

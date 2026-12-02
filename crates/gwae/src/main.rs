@@ -8,13 +8,13 @@ mod agent;
 mod binds;
 mod cli;
 mod config;
+mod control;
 mod geometry;
 mod graphics;
 mod graphics_diacritics;
 mod graphics_host;
 mod graphics_legacy;
 mod graphics_stream;
-mod harness_status;
 mod keys;
 mod latency;
 mod reap;
@@ -32,9 +32,10 @@ use cli::{Cli, Command};
 use config::Config;
 
 fn main() {
-    init_tracing();
-
     let cli = Cli::parse();
+    if !matches!(cli.command, Some(Command::Spawn { .. })) {
+        init_tracing();
+    }
     let cfg_path = Config::default_path();
     let cfg = Config::load(&cfg_path);
 
@@ -101,12 +102,7 @@ fn run(cli: Cli, cfg: Config) -> Result<(), i32> {
             let cfg = setup::first_run::ensure(&path, false);
             tui::run_tui(command, cfg, dir)
         }
-        Command::Agent { print } => {
-            let state_path = crate::agent::harness_state_path()
-                .unwrap_or_else(|| Config::default_path().with_extension("harness.json"));
-            let state = crate::agent::load_seeded_harness_state(&state_path, &cfg.default_agent);
-            agent::run(&cfg.default_agent, &state, &state_path, print)
-        }
+        Command::Agent => agent::run(&Config::default_path()),
         Command::Init { print, .. } => {
             // Native first-run flow in this terminal (full width), not a
             // pane inside the TUI. `--print` keeps the old audit output.
@@ -152,6 +148,10 @@ fn run(cli: Cli, cfg: Config) -> Result<(), i32> {
                 code => Err(code),
             }
         }
+        Command::Spawn { argv } => match control::run_spawn(argv) {
+            0 => Ok(()),
+            code => Err(code),
+        },
         Command::Doctor => {
             println!("gwae doctor:");
             let path = Config::default_path();

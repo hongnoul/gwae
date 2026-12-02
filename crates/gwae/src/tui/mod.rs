@@ -1,6 +1,6 @@
 //! TUI: the M0 render/event loop (single process, one focused row).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::Write;
 use std::sync::mpsc::channel;
 use std::time::Instant;
@@ -14,7 +14,7 @@ use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, size as term_size, EnterAlternateScreen,
 };
-use gwae_layout::{Action, FollowScroll, Layout, PaneId, PaneStatus, Viewport};
+use gwae_layout::{Action, FollowScroll, Layout, PaneId, Viewport};
 use gwae_term::{Cell, Size as GridSize, TermGrid};
 
 use crate::config::Config;
@@ -32,13 +32,9 @@ mod render;
 #[cfg(unix)]
 pub(crate) use chrome::BuildPill;
 pub(crate) use chrome::{
-    draw_center_hud, has_attention, hud_pane_at, paint_center_minimap, plan_center_minimap,
-    HudFacts, HudPlan,
+    draw_center_hud, hud_pane_at, paint_center_minimap, plan_center_minimap, HudFacts, HudPlan,
 };
-pub(crate) use pickers::{
-    draw_dir_picker, draw_harness_picker, draw_quit_confirm, DirPicker, HarnessChoice,
-    HarnessPicker,
-};
+pub(crate) use pickers::{draw_dir_picker, draw_quit_confirm, DirPicker};
 #[cfg(test)]
 #[cfg(unix)]
 pub(crate) use render::render_frame;
@@ -51,8 +47,8 @@ mod input;
 pub(crate) use config_io::perform_reload;
 pub(crate) use config_io::write_harness_dir;
 pub(crate) use input::{
-    apply_native_option, focused_pane, handle_key, is_alt_modifier, is_harness_scroll_chord,
-    key_bytes, layout_pane_count, picker_paste_query, picker_step, smart_jump_target, Cmd,
+    apply_native_option, focused_pane, handle_key, is_alt_modifier, layout_pane_count,
+    picker_paste_query, picker_step, Cmd,
 };
 
 mod platform;
@@ -64,7 +60,7 @@ pub(crate) use platform::{
 };
 pub use pty::PtyPane;
 #[cfg(unix)]
-pub(crate) use pty::{adopt_pane, descendants};
+pub(crate) use pty::{adopt_pane, session_members};
 pub(crate) use pty::{
     feed_pane_output, kill_pane_tree, nudge_repaint, pane_grid_sizes, spawn_pane, sync_panes,
     PaneMsg, RepaintRestore,
@@ -84,11 +80,9 @@ use mouse::{
     wheel_scroll_delta, MouseRole, WHEEL_SCROLL_LINES,
 };
 
-mod osc;
 mod shell;
 mod title;
 
-use osc::{osc_status, scan_osc133};
 use shell::agent_gateway_cmd;
 pub use shell::{default_shell, shell_split};
 use title::emit_title;

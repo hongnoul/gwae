@@ -2,4 +2,4 @@
 # Everything not set here falls back to the documented defaults.
 # Chrome is retro (true-black panels, functional colors) unless overridden under `[theme]`.
 
-default_agent = "claude"
+agent = "claude"

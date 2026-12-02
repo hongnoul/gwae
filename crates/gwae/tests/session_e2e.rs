@@ -57,13 +57,13 @@ impl Session {
         cmd.env("TERM", "xterm-256color");
         cmd.env("SHELL", "/bin/sh");
         cmd.env("GWAE_SESSION_RESTORE", "1");
-        // No jcode daemon poll, no native modifier poll: headless CI.
-        cmd.env("GWAE_NO_HARNESS_STATUS", "1");
+        // No native modifier poll: headless CI.
         cmd.env("GWAE_NO_NATIVE_MODIFIERS", "1");
         cmd.cwd(cwd);
         for a in args {
             cmd.arg(a);
         }
+        cmd.env("GWAE_NO_CONTROL", "1");
         let child = pair.slave.spawn_command(cmd).expect("spawn gwae");
         drop(pair.slave);
 
@@ -147,7 +147,7 @@ fn a_quit_session_resurrects_in_its_old_directory() {
     let proj = root.join("proj-alpha");
     std::fs::create_dir_all(&proj).expect("mkdir proj");
 
-    // First life: one shell pane (`run sh` keeps the agent gateway out of
+    // First life: one shell pane (`run sh` keeps the startup command out of
     // the test), started in `proj`, long enough for a save tick (SAVE_POLL
     // is 2s; wait past it) then force quit.
     let mut s = Session::start(&root, &proj, &["run", "sh"]);

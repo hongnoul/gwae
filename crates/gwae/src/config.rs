@@ -34,23 +34,18 @@ pub fn home_dir() -> Option<PathBuf> {
 }
 
 fn default_startup_hud() -> bool {
-    true
+    false
 }
 
 fn default_spawn_in_focused_cwd() -> bool {
     true
 }
 
-fn no_agents() -> Vec<String> {
-    Vec::new()
-}
-
 /// One entry of the `[[startup_pane]]` list: a launch-time column.
 ///
 /// `width` takes anything `default_column_width` takes (a preset name, a
 /// fraction like `"1/2"`, or fixed cells). `command` is the program for the
-/// pane; empty keeps the slot's default (agent harness for pane 1.1, a shell
-/// for the rest).
+/// pane; empty opens a shell.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct StartupPane {
@@ -77,13 +72,11 @@ pub enum ImagePane {
 pub struct Config {
     /// Default width of a newly created column (default: Half).
     pub default_column_width: Width,
-    /// Explicit harness override for `⌥+;` (spawn-agent). Empty (the default)
-    /// means "remember the pick": the first press offers what is installed and
-    /// remembers the choice in the state file, so later presses go straight
-    /// there. `⌥+⇧+;` always opens the picker instead and ignores this.
-    /// Set this only to pin a harness in dotfiles or scripts; a value
-    /// that is not installed falls back to the picker rather than a dead pane.
-    pub default_agent: String,
+    /// What `⌥+;` types into its new shell pane, verbatim, followed by Enter.
+    /// Empty (the default) types `gwae agent` instead, which asks for this
+    /// value once and saves it here. The retired `default_agent` key is
+    /// ignored.
+    pub agent: String,
     /// The directory new panes (agent and shell) start in. Empty (the
     /// default) inherits gwae's own working directory, which is whatever
     /// your terminal opened at. `~` and `$VAR` expand, so
@@ -103,12 +96,6 @@ pub struct Config {
     /// Set `false` to always use the spawn dir.
     #[serde(default = "default_spawn_in_focused_cwd")]
     pub spawn_in_focused_cwd: bool,
-    /// Retired: extra agent names once came from an `agents` list. They now
-    /// come from the picker itself: any typed command that resolves is
-    /// remembered in the state file. The key still parses so old configs load.
-    #[serde(rename = "agents", default = "no_agents", skip_serializing)]
-    #[allow(dead_code)]
-    pub agents_retired: Vec<String>,
     /// Number of equal-width panes on screen at first launch. Default: 1 (a
     /// single quarter-width pane; the skeleton's placeholder boxes show the
     /// rest of the container).
@@ -125,25 +112,23 @@ pub struct Config {
     /// ```
     ///
     /// When present this beats `startup_panes` (count and widths both come
-    /// from here). A pane with an empty `command` keeps the default for its
-    /// slot: pane 1.1 resolves the agent harness/gateway, the rest open a
-    /// shell. `gwae run <cmd>` and session resurrection still win for the
+    /// from here). A pane with an empty `command` opens a shell. `gwae run <cmd>` and session resurrection still win for the
     /// panes they claim, since both are more specific than a standing
     /// preference.
     #[serde(rename = "startup_pane", default)]
     pub startup_pane: Vec<StartupPane>,
-    /// Command pane 1.1 runs at launch *instead of* the agent harness /
-    /// gateway. Empty (the default) keeps the agent pane. An explicit
+    /// Command the first pane runs at launch instead of a shell. Empty (the
+    /// default) opens a shell. An explicit
     /// `gwae run <cmd>` still wins, and session resurrection still wins,
     /// since both are more specific than a standing preference.
     ///
-    /// Set this when the first pane should be a tool rather than an agent,
+    /// Set this when the first pane should be a tool rather than a shell,
     /// e.g. `startup_command = "yazi ~"` for a file manager. The string is
     /// shell-split (no shell is involved), so `~` is passed through to the
     /// program; use an absolute path if the program does not expand it.
     #[serde(default)]
     pub startup_command: String,
-    /// Show the centered cheat-sheet HUD once at launch (default: true).
+    /// Show the centered cheat-sheet HUD once at launch (default: false).
     /// `false` starts with a clean screen; `⌥+/` still brings it up.
     #[serde(default = "default_startup_hud")]
     pub startup_hud: bool,
@@ -176,10 +161,9 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             default_column_width: Width::DEFAULT,
-            default_agent: String::new(),
+            agent: String::new(),
             agent_dir: String::new(),
             spawn_in_focused_cwd: default_spawn_in_focused_cwd(),
-            agents_retired: Vec::new(),
             startup_panes: 1,
             startup_command: String::new(),
             startup_pane: Vec::new(),
@@ -216,11 +200,9 @@ impl Config {
     ///
     /// Live reload only re-reads the file; it does not re-run startup. So
     /// settings that were *consumed once* at launch are deliberately kept:
-    /// `startup_panes` (the panes already exist). `default_agent` is adopted,
-    /// not kept: the `⌥+;` overlay and the fast paths read it on every press,
-    /// so an edited override applies to the next agent pane regardless (the
-    /// gateway bootstrap reads the file itself in the new pane, so it follows
-    /// too). Everything that is read afresh
+    /// `startup_panes` (the panes already exist). `agent` is adopted,
+    /// not kept: `⌥+;` reads it on every press, so a save from `gwae agent`
+    /// applies to the next agent pane. Everything that is read afresh
     /// every frame - minimap, scroll behavior - is adopted.
     pub fn adopt_appearance(&mut self, new: Config) {
         let Config {
@@ -291,16 +273,11 @@ impl Config {
 
 /// Where and how the minimap/status chrome is shown.
 ///
-/// The bottom reserved status row (`reserved` / `reserved_quasimode`) has been
-/// removed. Status is shown via the centered Alt HUD/minimap and (optionally)
-/// `overlay` / `edge_ticks`. Legacy values `reserved` and
-/// `reserved_quasimode` parse as `off` for compatibility.
+/// Only `off` remains: the centered dashboard on ⌥ hold is the one map. The
+/// retired `overlay` / `edge_ticks` modes are parse errors. Legacy values
+/// `reserved` and `reserved_quasimode` parse as `off` for compatibility.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MinimapMode {
-    /// Classic bottom-right overlay (pre-redesign).
-    Overlay,
-    /// Single-cell ticks on the outer frame (no box).
-    EdgeTicks,
     /// No minimap/status chrome at all. Hold ⌥ to see the centered
     /// dashboard, or `⌥+/` for the cheat-sheet.
     #[default]
@@ -316,24 +293,17 @@ impl<'de> Deserialize<'de> for MinimapMode {
         impl<'de> Visitor<'de> for V {
             type Value = MinimapMode;
             fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str(
-                    "overlay, edge_ticks, off (plus legacy reserved / reserved_quasimode as off)",
-                )
+                f.write_str("off (plus legacy reserved / reserved_quasimode as off)")
             }
             fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
             where
                 E: de::Error,
             {
                 match v.to_ascii_lowercase().as_str() {
-                    "overlay" => Ok(MinimapMode::Overlay),
-                    "edge_ticks" | "edgeticks" => Ok(MinimapMode::EdgeTicks),
                     "off" => Ok(MinimapMode::Off),
                     // legacy bottom-row modes → off
                     "reserved" | "reserved_quasimode" => Ok(MinimapMode::Off),
-                    _ => Err(de::Error::unknown_variant(
-                        v,
-                        &["overlay", "edge_ticks", "off"],
-                    )),
+                    _ => Err(de::Error::unknown_variant(v, &["off"])),
                 }
             }
             fn visit_string<E>(self, v: String) -> Result<Self::Value, E>
@@ -429,41 +399,19 @@ impl Update {
 pub struct Minimap {
     /// Draw the minimap at all (kill-switch, kept for backward compat).
     pub show: bool,
-    /// Presentation mode. `overlay` is the legacy bottom-right overlay;
-    /// `edge_ticks` are single-cell frame ticks; `off` (default) shows only
-    /// the centered Alt HUD/minimap on ⌥ hold. Legacy `reserved` /
-    /// `reserved_quasimode` parse as `off` and the bottom row is reclaimed.
+    /// Presentation mode. Only `off` (default): the centered dashboard on
+    /// ⌥ hold. Legacy `reserved` / `reserved_quasimode` parse as `off`.
     pub mode: MinimapMode,
-    /// Maximum width (in cells) of the minimap. Used for `overlay` and the
-    /// centered minimap shown while holding Option/Alt.
-    pub max_width: u16,
-    /// Maximum number of strips (rows) shown; extra strips are cut off. Used
-    /// for `overlay` and the centered minimap shown while holding Option/Alt.
+    /// Maximum number of strips (rows) the centered dashboard shows; extra
+    /// strips are cut off and counted.
     pub max_rows: u16,
-    /// Draw the one-line status summary (above the map or in the HUD).
-    pub show_counts: bool,
 }
 
 impl Minimap {
     /// How many bottom rows are reserved for chrome. No longer used: the
     /// bottom status row has been removed, so this always returns 0.
-    #[allow(dead_code)]
     pub fn chrome_rows(&self) -> u16 {
         0
-    }
-
-    /// Whether the chrome strip should actually paint content this frame.
-    /// With the bottom row removed this is true only for overlay-style
-    /// chrome; the centered Alt HUD/minimap is gated elsewhere.
-    #[allow(dead_code)]
-    pub fn should_paint(&self, _alt_held: bool, _has_attention: bool) -> bool {
-        if !self.show {
-            return false;
-        }
-        match self.mode {
-            MinimapMode::Off => false,
-            MinimapMode::Overlay | MinimapMode::EdgeTicks => true,
-        }
     }
 }
 
@@ -472,9 +420,7 @@ impl Default for Minimap {
         Minimap {
             show: true,
             mode: MinimapMode::default(),
-            max_width: 32,
             max_rows: 6,
-            show_counts: true,
         }
     }
 }
@@ -596,17 +542,16 @@ mod tests {
     }
 
     #[test]
-    fn startup_command_and_hud_default_to_agent_pane_with_flash() {
-        // Defaults must keep the shipped behavior: pane 1.1 is the agent
-        // pane and the cheat-sheet flashes once. Only an explicit local
-        // config opts out.
+    fn startup_command_and_hud_default_to_shell_without_flash() {
+        // Defaults: the first pane is a shell and the cheat-sheet stays
+        // hidden. Only an explicit local config opts in.
         assert_eq!(parse("").startup_command, "");
-        assert!(parse("").startup_hud);
+        assert!(!parse("").startup_hud);
         assert_eq!(
             parse("startup_command = \"yazi ~\"").startup_command,
             "yazi ~"
         );
-        assert!(!parse("startup_hud = false").startup_hud);
+        assert!(parse("startup_hud = true").startup_hud);
     }
 
     #[test]
@@ -651,6 +596,37 @@ mod tests {
     }
 
     #[test]
+    fn retired_minimap_modes_are_parse_errors() {
+        for m in ["overlay", "edge_ticks", "edgeticks"] {
+            let src = format!("[minimap]\nmode = \"{m}\"\n");
+            assert!(
+                toml::from_str::<Config>(&src).is_err(),
+                "{m} must be rejected"
+            );
+        }
+        for m in ["off", "reserved", "reserved_quasimode"] {
+            let cfg = parse(&format!("[minimap]\nmode = \"{m}\"\n"));
+            assert_eq!(cfg.minimap.mode, MinimapMode::Off);
+        }
+    }
+
+    #[test]
+    fn retired_minimap_max_width_is_ignored_not_fatal() {
+        let cfg = parse("[minimap]\nmax_width = 40\nmax_rows = 5\n");
+        assert_eq!(cfg.minimap.max_rows, 5);
+    }
+
+    #[test]
+    fn retired_minimap_show_counts_is_ignored_not_fatal() {
+        // The dashboard footer tally is gone; an old config naming
+        // `show_counts` must still load with the rest of [minimap] applied.
+        for v in ["true", "false"] {
+            let cfg = parse(&format!("[minimap]\nshow_counts = {v}\nmax_rows = 4\n"));
+            assert_eq!(cfg.minimap.max_rows, 4);
+        }
+    }
+
+    #[test]
     fn retired_spawndir_keys_are_ignored_not_fatal() {
         // Old configs may name per-harness dirs or picker roots; those keys
         // are gone, so they are simply not read rather than a parse error.
@@ -660,10 +636,17 @@ mod tests {
 
     #[test]
     fn retired_agents_key_is_ignored_not_fatal() {
-        // The `agents` list is gone (typed picks are remembered in state),
+        // The `agents` list is gone; unknown keys are ignored,
         // so old configs naming it must still load.
-        let cfg = parse("agents = [\"zz\"]\ndefault_agent = \"claude\"\n");
-        assert_eq!(cfg.default_agent, "claude");
+        let cfg = parse("agents = [\"zz\"]\nagent = \"claude\"\n");
+        assert_eq!(cfg.agent, "claude");
+    }
+
+    #[test]
+    fn retired_default_agent_key_loads_and_is_ignored() {
+        let cfg = parse("default_agent = \"claude\"\nstartup_panes = 2\n");
+        assert_eq!(cfg.agent, "");
+        assert_eq!(cfg.startup_panes, 2);
     }
 
     #[test]
@@ -678,14 +661,14 @@ mod tests {
 
     #[test]
     fn live_reload_adopts_the_override_but_keeps_session_state() {
-        // `default_agent` is read on every ⌥+; press, so an edit applies to
+        // `agent` is read on every ⌥+; press, so an edit applies to
         // the next spawn. `startup_panes` was consumed at launch and
         // `agent_dir` may hold a live ⌥+d pick: both survive the reload.
         let mut live = parse("startup_panes = 3\nagent_dir = \"~/live\"\n");
         live.adopt_appearance(parse(
-            "default_agent = \"claude\"\nstartup_panes = 9\nagent_dir = \"~/file\"\n",
+            "agent = \"claude\"\nstartup_panes = 9\nagent_dir = \"~/file\"\n",
         ));
-        assert_eq!(live.default_agent, "claude");
+        assert_eq!(live.agent, "claude");
         assert_eq!(live.startup_panes, 3);
         assert_eq!(live.agent_dir, "~/live");
     }

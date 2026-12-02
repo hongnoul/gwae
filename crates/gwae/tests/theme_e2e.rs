@@ -75,6 +75,7 @@ fn paint_with_config_raw(config_body: &str) -> String {
     // screen are gwae's own chrome.
     cmd.arg("run");
     cmd.arg("sleep 30");
+    cmd.env("GWAE_NO_CONTROL", "1");
     let mut child = pair.slave.spawn_command(cmd).expect("spawn gwae");
     drop(pair.slave);
 

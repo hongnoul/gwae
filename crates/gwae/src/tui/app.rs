@@ -7,18 +7,6 @@ use super::render::chrome_rows;
 use super::*;
 use std::time::Duration;
 
-/// How long a pane without OSC 133 shell integration must stay silent before
-/// the activity heuristic calls it idle ("wants attention") instead of
-/// working. Long enough that a compiler pausing between crates doesn't
-/// flicker, short enough that a finished agent surfaces quickly.
-const QUIET_AFTER: Duration = Duration::from_secs(4);
-
-/// How long after boot a sole agent pane's instant death falls back to the
-/// gateway picker instead of quitting gwae. A broken remembered command dies
-/// in well under a second; a real session the user chose to leave lasts
-/// longer than this.
-const STARTUP_FALLBACK_GRACE: Duration = Duration::from_secs(5);
-
 /// Expand a leading `~` in each whitespace-separated word of a configured
 /// command.
 ///
@@ -47,83 +35,14 @@ fn expand_cmd_tildes(cmd: &str) -> String {
         .join(" ")
 }
 
-/// Notice line for the `⌥+⇧+;` force-pick overlay, which always opens the
-/// picker instead of taking the fast path.
-///
-/// Mirrors the [`crate::agent::plan`] arms so the overlay says the same thing
-/// the `⌥+;` overlay would: a missing override is named, a resolvable
-/// override is called out (it still wins for `⌥+;`, so a pick here only
-/// steers this pane), and otherwise a stale memory is named. `None`
-/// when there is nothing to explain, which is the common bypass case of a
-/// healthy remembered pick.
-fn force_pick_notice(want: &str, last: &str, ordered: &[crate::agent::Found]) -> Option<String> {
-    let want = want.trim();
-    let last = last.trim();
-    if ordered.is_empty() {
-        return Some("No agent harness found — type a command or take a shell".to_string());
-    }
-    if !want.is_empty() && !crate::agent::command_available(want) {
-        return Some(format!("`{want}` is not installed"));
-    }
-    // A live override outranks memory in `plan`, so it is named first: with
-    // both set, `⌥+;` spawns the override, not the stale pick.
-    if !want.is_empty() && crate::agent::command_available(want) {
-        return Some(format!("default_agent `{want}` still wins for ⌥+;"));
-    }
-    if !last.is_empty() && !ordered.iter().any(|f| f.cmd == last) {
-        return Some(format!("remembered `{last}` is gone; pick another"));
-    }
-    None
-}
-
-/// Spawn the harness chosen in the `⌥+;` overlay: apply the spawn-agent verb,
-/// mark the new pane as an agent pane running this exact command, remember
-/// the pick in the state file.
-#[allow(clippy::too_many_arguments)]
-fn spawn_picked_harness(
-    cmd: &str,
-    known: bool,
-    layout: &mut Layout,
-    panes: &mut HashMap<PaneId, PtyPane>,
-    agent_panes: &mut HashSet<PaneId>,
-    agent_cmds: &mut HashMap<PaneId, String>,
-    tx: &std::sync::mpsc::Sender<PaneMsg>,
-    geometry: (GridSize, CellPixels),
-    cwd: Option<&std::path::Path>,
-    focused_cwd: Option<&std::path::Path>,
-    cfg: &Config,
-    state: &mut crate::agent::HarnessState,
-    state_path: Option<&std::path::Path>,
-) {
-    let v = Viewport::new(geometry.0.cols);
-    let f = FollowScroll::default();
-    let _ = layout.apply(Action::SpawnAgent, v, f);
-    if let Some(pid) = focused_pane(layout) {
-        agent_panes.insert(pid);
-        agent_cmds.insert(pid, cmd.to_string());
-        // Fresh allocs default to `Plain`; an agent spawn is positive
-        // evidence of work, so claim `Running` up front. The OSC protocol
-        // or the quiet heuristic corrects it from here.
-        if let Some(lp) = layout.panes.get_mut(&pid) {
-            lp.status = PaneStatus::Running;
-        }
-    }
-    if let Err(e) = sync_panes(
-        layout,
-        panes,
-        tx,
-        geometry,
-        agent_panes,
-        agent_cmds,
-        cwd,
-        focused_cwd,
-        cfg,
-    ) {
-        tracing::error!("sync panes: {e}");
-    }
-    state.record_pick(cmd, known);
-    if let Some(path) = state_path {
-        let _ = crate::agent::save_harness_state(path, state);
+/// The line `⌥+;` types into its new shell: the configured `agent`, or the
+/// `gwae agent` prompt that asks for it when unset.
+pub(crate) fn agent_line(agent: &str) -> String {
+    let agent = agent.trim();
+    if agent.is_empty() {
+        agent_gateway_cmd()
+    } else {
+        agent.to_string()
     }
 }
 
@@ -138,9 +57,6 @@ fn spawn_picked_harness(
 fn snapshot_session(
     layout: &Layout,
     panes: &HashMap<PaneId, PtyPane>,
-    agent_panes: &HashSet<PaneId>,
-    agent_cmds: &HashMap<PaneId, String>,
-    resume_ids: &HashMap<PaneId, String>,
     spawn_dir: Option<&std::path::Path>,
 ) -> crate::session::SessionState {
     let mut ids: Vec<PaneId> = layout.panes.keys().copied().collect();
@@ -153,9 +69,6 @@ fn snapshot_session(
                 .get(&pid)
                 .and_then(|p| p.child.process_id())
                 .and_then(crate::session::pid_cwd),
-            is_agent: agent_panes.contains(&pid),
-            agent_cmd: agent_cmds.get(&pid).cloned(),
-            resume: resume_ids.get(&pid).cloned(),
         })
         .collect();
     crate::session::SessionState {
@@ -212,8 +125,8 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
     let mut cfg = cfg;
     let mut pal = cfg.palette();
     let mut stdout = io::stdout();
-    // Boot instant for the handover clock freeze: the next image shifts
-    // its quiet timers by the gap so panes do not flap on reload.
+    // Boot instant, still written into the handover's retired
+    // `boot_ago_ms` field for compatibility.
     #[cfg_attr(not(unix), allow(unused_variables))]
     let boot = Instant::now();
     // Arm signal handlers + panic hook before the first pane exists, and hold
@@ -393,25 +306,17 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
             }
         }
     }
-    // Clock continuity: adopted panes start their `last_output` at
-    // adoption (see `adopt_pane`), so quiet ages measure from the exec,
-    // not from zero. The sub-second exec gap is negligible next to the
-    // 4s quiet window; no shift needed.
     // Ask (at most once a day, on a background thread) whether a newer gwae
     // exists. Started here so the request overlaps pane spawn instead of
     // adding to startup; the answer lands in a slot the main loop reads, and
     // a session that ends first simply never sees it. Nothing is ever
     // installed by this: the notice names the command and stops.
     let update_slot = crate::update::spawn_check(cfg.update.check, cfg.update.source_detected());
-    // Authoritative harness status from the jcode daemon (`clients:map`):
-    // a finished agent TUI keeps emitting maintenance output (spinner
-    // redraws, cross-session notification toasts), so the activity
-    // heuristic alone paints `Running` forever. The daemon knows which
-    // sessions are actually generating; the loop reconciles `Running`
-    // tiles against this snapshot below. Same detached-thread-plus-slot
-    // shape as the update check: the loop only ever locks briefly.
-    let harness_slot = crate::harness_status::spawn_poll();
     let (tx, rx) = channel::<PaneMsg>();
+    let _control = {
+        let tx = tx.clone();
+        crate::control::listen(move |req| tx.send(PaneMsg::Control(req)).is_ok())
+    };
     // Input forwarder: a dedicated thread blocks in `event::read()` and
     // forwards every host terminal event into the same channel the PTY
     // readers use. The main loop then has exactly one blocking wait
@@ -440,23 +345,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
         });
     }
     let mut panes: HashMap<PaneId, PtyPane> = HashMap::new();
-    // What `⌥+;` remembers: the last pick spawns with no UI. Loaded once at
-    // startup; the loop owns it from here and saves on every pick.
-    let harness_state_path = crate::agent::harness_state_path();
-    let mut harness_state = match &harness_state_path {
-        Some(path) => crate::agent::load_seeded_harness_state(path, &cfg.default_agent),
-        None => crate::agent::HarnessState::default(),
-    };
-    fn resolve_startup_cmd(
-        default_agent: &str,
-        state: &crate::agent::HarnessState,
-    ) -> Option<String> {
-        let ordered = state.clone().order(crate::agent::detect());
-        match crate::agent::plan(default_agent, state, ordered) {
-            crate::agent::Plan::Configured(cmd) | crate::agent::Plan::Auto(cmd) => Some(cmd),
-            _ => None,
-        }
-    }
     let initial = command.clone().unwrap_or_default();
     let initial_sizes: HashMap<_, _> = pane_grid_sizes(&layout, GridSize { cols, rows }, &cfg)
         .into_iter()
@@ -466,27 +354,16 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
     // pane runs the command* random (ids are allocated in column order, so id
     // order is column order).
     //
-    // Pane 1.1 is the agent pane unless `run <cmd>` named something else.
-    // gwae exists to drive agents, so opening on a bare shell asked every
-    // user to type the harness name themselves on every launch. A resolved
-    // harness (an override, a remembered pick, a lone install) spawns by
-    // name, indistinguishable from launching it directly; otherwise pane 1.1
-    // runs the gateway bootstrap, which prompts in-pane exactly once and
-    // remembers the pick. An explicit `run` command still wins, since that
-    // is the user being specific.
+    // The first pane is a plain shell unless `run <cmd>`, `startup_command`,
+    // or a `[[startup_pane]]` command names something else.
     let mut pane_ids: Vec<PaneId> = layout.panes.keys().copied().collect();
     pane_ids.sort_unstable();
-    let mut first_is_agent = false;
-    // A resolved startup harness spawns by name so pane 1.1 *is* the harness
-    // from the first frame. Otherwise pane 1.1 runs the gateway bootstrap,
-    // which prompts in-pane exactly once and remembers the pick.
-    let mut first_agent_cmd: Option<String> = None;
     // Reload path: the panes already exist as live PTYs inherited across the
     // execve, so they are adopted rather than spawned. Their children never
     // learn that gwae's code was replaced underneath them.
     #[cfg(unix)]
-    let reloaded_agents: HashSet<PaneId> = match &handover {
-        Some(h) => {
+    if let Some(h) = &handover {
+        {
             for hp in &h.panes {
                 match adopt_pane(hp.id, hp.fd, hp.pid, hp.cols, hp.rows, tx.clone()) {
                     Ok(p) => {
@@ -499,20 +376,11 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                     }
                 }
             }
-            h.panes
-                .iter()
-                .filter(|p| p.is_agent)
-                .map(|p| p.id)
-                .collect()
         }
-        None => HashSet::new(),
-    };
-    #[cfg(not(unix))]
-    let reloaded_agents: HashSet<PaneId> = HashSet::new();
+    }
     let reloading = handover.is_some();
     // Resurrection records by pane id. When present the per-pane spawn below
-    // uses the record's command (jcode `--resume`, a bare harness, or a
-    // shell) and the record's cwd instead of the startup defaults.
+    // is a shell in the record's cwd instead of the startup defaults.
     let restore_recs: HashMap<PaneId, crate::session::PaneRecord> = restored
         .as_ref()
         .map(|s| s.panes.iter().map(|r| (r.id, r.clone())).collect())
@@ -525,15 +393,13 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
             break;
         }
         let rec = restore_recs.get(pid);
-        let cmd = if let Some(rec) = rec {
-            crate::session::restore_cmd(rec)
+        let cmd = if rec.is_some() {
+            String::new()
         } else if i == 0 && !restoring {
             if initial.trim().is_empty() {
-                // A standing launch command replaces the agent pane: the
-                // user asked for a tool in pane 1.1, so no harness is
-                // resolved and the pane is never marked as an agent.
-                // `[[startup_pane]]` names it per pane; the older
-                // `startup_command` scalar still works.
+                // `[[startup_pane]]` names the first pane's command; the
+                // older `startup_command` scalar still works. Empty means
+                // a plain shell.
                 let standing = cfg
                     .startup_pane
                     .first()
@@ -543,14 +409,7 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                 if !standing.trim().is_empty() {
                     expand_cmd_tildes(standing)
                 } else {
-                    first_is_agent = true;
-                    match resolve_startup_cmd(&cfg.default_agent, &harness_state) {
-                        Some(direct) => {
-                            first_agent_cmd = Some(direct.clone());
-                            direct
-                        }
-                        None => agent_gateway_cmd(),
-                    }
+                    String::new()
                 }
             } else {
                 initial.clone()
@@ -618,63 +477,16 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
     let mut last_alt_held = false;
     // Startup-only cheat-sheet HUD: shown once at init, dismissed on first key.
     // `startup_hud = false` opts out; `⌥+/` still toggles it later.
-    let mut hud_active: bool = cfg.startup_hud;
+    // A hot reload is not a startup: the user already knows the keys, so the
+    // sheet would only flash over their live session on every rebuild.
+    let mut hud_active: bool = cfg.startup_hud && !reloading;
     // The ⌥-hold dashboard's geometry for the frame currently on screen, so a
     // click can be resolved against the tiles the user is actually looking at.
     // `None` whenever the panel is not up.
     let mut hud_plan: Option<HudPlan> = None;
-    let mut last_has_attention = has_attention(&layout);
-    // Pane ids created by the spawn-agent verb; these are (re)spawned running
-    // the agent gateway instead of a plain shell. A respawn re-resolves, so
-    // installing a harness mid-session is picked up without a restart.
-    let mut agent_panes: HashSet<PaneId> = HashSet::new();
-    // Panes with a resolved harness command: spawned running the harness
-    // directly, with no gateway in between. Entries are dropped with the pane.
-    let mut agent_cmds: HashMap<PaneId, String> = HashMap::new();
-    // Pane 1.1 counts as an agent pane when it opened on the gateway, so a
-    // respawn re-resolves rather than dropping the user into a bare shell.
-    if first_is_agent {
-        if let Some(pid) = pane_ids.first() {
-            agent_panes.insert(*pid);
-            if let Some(cmd) = first_agent_cmd {
-                agent_cmds.insert(*pid, cmd);
-            }
-            // Fresh allocs are `Plain`; pane 1.1 spawning a harness is
-            // positive evidence of work.
-            if let Some(lp) = layout.panes.get_mut(pid) {
-                lp.status = PaneStatus::Running;
-            }
-        }
-    }
-    // Panes that were agent panes before a reload stay marked as such.
-    //
-    // Narrower than it sounds, and worth stating precisely: a pane whose
-    // process exits is *closed*, not respawned (see the `PaneMsg::Exited`
-    // arm, which also drops the pane from this set), so this does not
-    // resurrect a dead harness. What it preserves is the marking itself, so
-    // the set stays consistent with the layout it describes across a reload
-    // rather than silently emptying.
-    agent_panes.extend(reloaded_agents.iter().copied());
-    // Resurrected agent panes keep their marking and their exact harness
-    // command, so a mid-session respawn (⌥+q then re-open, or the exit
-    // respawn path) re-runs the harness rather than a bare shell. The
-    // `--resume` decoration stays out of `agent_cmds` deliberately: a
-    // respawn later in the session should start the harness fresh, not
-    // re-resume a conversation that may have moved on in another pane.
-    for (pid, rec) in &restore_recs {
-        if !rec.is_agent || !layout.panes.contains_key(pid) {
-            continue;
-        }
-        agent_panes.insert(*pid);
-        if let Some(cmd) = &rec.agent_cmd {
-            agent_cmds.insert(*pid, cmd.clone());
-        }
-        // An agent respawn is positive evidence of work, same claim the
-        // ⌥+; spawn makes; the OSC protocol or the daemon corrects it.
-        if let Some(lp) = layout.panes.get_mut(pid) {
-            lp.status = PaneStatus::Running;
-        }
-    }
+    // One-shot typeahead for panes not spawned yet: `⌥+;` queues its agent
+    // line here and `sync_panes` types it into the new shell, then forgets.
+    let mut typeahead: HashMap<PaneId, crate::control::SpawnSpec> = HashMap::new();
     // An adopted pane's grid starts empty (contents are not carried across a
     // reload), so ask each child to redraw. Without this the screen stays
     // blank until the user types, which reads as a crash. The nudge is a
@@ -703,18 +515,10 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
     // exiting): the saved state is discarded and the teardown save below
     // must not write it back.
     let mut session_ended = false;
-    let mut session_resume_ids: HashMap<PaneId, String> = restore_recs
-        .iter()
-        .filter_map(|(pid, r)| r.resume.clone().map(|id| (*pid, id)))
-        .collect();
     // Hot reload (dev): watch our own binary and swap into the new build
     // in place, keeping every pane. See `crate::reload`.
     #[cfg(unix)]
     let hot_reload = crate::reload::enabled();
-    // Dev session marker, read once: the Option HUD stamps DEV on its bottom
-    // frame row iff this is on, so the dev tab is visually distinct from the
-    // stable tab in the next terminal over.
-    let dev_mode = crate::reload::enabled();
     #[cfg(unix)]
     let exe_path = crate::reload::own_path().ok();
     #[cfg(unix)]
@@ -777,7 +581,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
     // installed mid-session shows up without a restart. The `⌥+;` fast paths
     // (an override, a remembered pick, a lone install) never open it; the
     // `⌥+⇧+;` force-pick always does.
-    let mut harness_pick: Option<HarnessPicker> = None;
     // Force-quit confirmation (⌥+Shift+q): true while the centered disclaimer
     // is up. Quitting kills every pane's process, so the chord arms this
     // overlay and a second deliberate keystroke commits.
@@ -843,6 +646,25 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                 PaneMsg::Input(ev) => {
                     pending_input.push_back(ev);
                 }
+                PaneMsg::Control(req) => {
+                    let v = Viewport::new(cols);
+                    let f = FollowScroll::default();
+                    let prev = focused_pane(&layout);
+                    let _ = layout.apply(Action::SpawnAgent, v, f);
+                    match focused_pane(&layout).filter(|p| Some(*p) != prev) {
+                        Some(pid) => {
+                            typeahead.insert(pid, req.spec());
+                            if let Some(p) = prev {
+                                let _ = layout.apply(Action::FocusPane(p), v, f);
+                            }
+                            tracing::info!(pid, "control: opened requested pane");
+                            needs_sync = true;
+                            dirty = true;
+                            req.respond(Ok(pid));
+                        }
+                        None => req.respond(Err("layout refused a new pane".into())),
+                    }
+                }
                 PaneMsg::Output(pid, bytes) => {
                     if let Some(p) = panes.get_mut(&pid) {
                         p.grid.set_cell_size(cell_pixels.width, cell_pixels.height);
@@ -852,37 +674,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                             host_kitty_graphics,
                             cfg.image_pane == crate::config::ImagePane::Auto,
                         );
-                        p.last_output = Instant::now();
-                        // Explicit OSC 133 status beats the activity
-                        // heuristic from the first marker onward, for any
-                        // pane (a shell-integrated plain shell is
-                        // trustworthy). `Running` is the exception: it is an
-                        // agent claim, so a non-agent pane's `133;C` (an
-                        // editor, a pager, any foreground command in a plain
-                        // shell) reads as neutral, not "working". The
-                        // heuristic below it is agent-only too: a plain
-                        // shell's output claims nothing.
-                        // The scan folds markers over the pane's current
-                        // status, so a `Failed` verdict survives the prompt
-                        // marker that follows it (same read or a later one)
-                        // and clears only on the next command start.
-                        let cur = layout
-                            .panes
-                            .get(&pid)
-                            .map(|lp| lp.status)
-                            .unwrap_or(PaneStatus::Plain);
-                        if let Some(st) = scan_osc133(cur, &bytes) {
-                            p.saw_osc133 = true;
-                            if let Some(lp) = layout.panes.get_mut(&pid) {
-                                lp.status = osc_status(st, agent_panes.contains(&pid));
-                            }
-                        } else if !p.saw_osc133 && agent_panes.contains(&pid) {
-                            // Fresh output from a protocol-less *agent* pane:
-                            // working.
-                            if let Some(lp) = layout.panes.get_mut(&pid) {
-                                lp.status = PaneStatus::Running;
-                            }
-                        }
                         dirty = true;
                     }
                 }
@@ -896,38 +687,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                     }
                     let total = layout_pane_count(&layout);
                     let in_layout = layout.locate_pane(pid).is_some();
-                    // Startup fallback: a directly-resolved harness (a
-                    // remembered pick or a lone install) that dies straight
-                    // away would otherwise take the whole session with it —
-                    // gwae quits when the last pane exits, so a stale
-                    // `harness.json` pointing at a broken command produced a
-                    // flash of a frame and an exit 0 with no explanation.
-                    // Instead, the sole pane respawns as the gateway picker,
-                    // names the command that died, and the poisoned memory is
-                    // dropped so the next bare launch does not repeat it.
-                    // Only within a short grace window: a harness the user
-                    // has been working in for minutes exiting is a normal
-                    // quit, not a broken command. An explicit `gwae run cmd`
-                    // never lands here (it is not an agent pane), so a fast
-                    // one-shot command still exits cleanly by design.
-                    if in_layout && total <= 1 && boot.elapsed() < STARTUP_FALLBACK_GRACE {
-                        if let Some(died) = agent_cmds.remove(&pid) {
-                            if harness_state.last == died {
-                                harness_state.last.clear();
-                                harness_state.mru.retain(|c| c != &died);
-                                if let Some(path) = harness_state_path.as_deref() {
-                                    let _ = crate::agent::save_harness_state(path, &harness_state);
-                                }
-                            }
-                            panes.remove(&pid);
-                            agent_panes.insert(pid);
-                            needs_sync = true;
-                            tracing::warn!("`{died}` exited immediately; pick an agent");
-                            dirty = true;
-                            next_msg = rx.try_recv().ok();
-                            continue;
-                        }
-                    }
                     if in_layout && total <= 1 {
                         // The user exited the last process themselves: the
                         // session ended, it did not crash. Resurrecting it
@@ -945,13 +704,10 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                         let v = Viewport::new(cols);
                         let f = FollowScroll::default();
                         let _ = layout.apply(Action::ClosePane(pid), v, f);
-                        agent_panes.remove(&pid);
-                        agent_cmds.remove(&pid);
                         needs_sync = true;
                     } else {
                         // Already removed from the layout (explicit kill);
                         // just drop the dead PTY handle.
-                        agent_cmds.remove(&pid);
                         panes.remove(&pid);
                     }
                     dirty = true;
@@ -986,140 +742,14 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
             }
         }
 
-        // Activity heuristic for *agent* panes that never speak OSC 133
-        // (agent TUIs without shell integration): output within the window
-        // means "working", silence past it flips to "wants attention" so the
-        // minimap and smart-jump still triage them. Panes with real shell
-        // integration are owned by the explicit protocol above and skipped
-        // here; plain (non-agent) panes are skipped entirely — their output
-        // claims nothing and they stay `Plain`.
-        //
-        // Panes the daemon already covers skip the heuristic: otherwise a
-        // quiet-but-busy pane would flap every frame (heuristic writes
-        // `Idle`, daemon writes `Running` back), repainting the frame for
-        // no visible change. The daemon verdict below is the persistent
-        // answer for those panes.
-        let now = Instant::now();
-        let daemon_covers: std::collections::HashSet<PaneId> = match harness_slot.lock() {
-            Ok(slot)
-                if !crate::harness_status::snapshot_stale(&slot, now)
-                    && !slot.clients.is_empty() =>
-            {
-                panes
-                    .iter()
-                    .filter_map(|(pid, p)| {
-                        crate::harness_status::status_for_title(p.grid.title(), &slot).map(|_| *pid)
-                    })
-                    .collect()
-            }
-            _ => std::collections::HashSet::new(),
-        };
-        for (pid, p) in panes.iter() {
-            if p.saw_osc133 || !agent_panes.contains(pid) || daemon_covers.contains(pid) {
-                continue;
-            }
-            let quiet = now.duration_since(p.last_output) >= QUIET_AFTER;
-            let want = if quiet {
-                PaneStatus::Idle
-            } else {
-                PaneStatus::Running
-            };
-            if let Some(lp) = layout.panes.get_mut(pid) {
-                if lp.status != want {
-                    lp.status = want;
-                    dirty = true;
-                }
-            }
-        }
-
-        // Authoritative override from the jcode daemon, in both directions:
-        // a finished agent TUI keeps emitting maintenance output (periodic
-        // redraws, ambient notification toasts), so the heuristic above can
-        // hold `Running` forever on a done client — demote that tile to
-        // `Idle` (done, waiting on the user), or to `Failed` when the daemon
-        // says the turn broke. Conversely a generating agent
-        // in a quiet stretch (a long tool call with no redraw) goes silent
-        // past the quiet window — hold that tile at `Running` instead of
-        // flapping to attention mid-turn. A `Failed` tile is included only
-        // so a daemon-busy session (a retry started) un-fails to `Running`;
-        // a failed shell verdict on a settled session stands (`reconcile`
-        // returns `None` for it). Unknown panes (no title match, no daemon,
-        // stale snapshot) keep the heuristic.
-        //
-        // The mapping is the pane's terminal title, which embeds the
-        // session short name (`jcode Iwazaru`, `Release planning (fox)`).
-        // Fresh panes with no title yet simply miss and retry next frame.
-        // Staleness reads the snapshot's own refresh clock (stamped by the
-        // poller on every success), so a healthy poller never ages out no
-        // matter how long the session has lived.
-        if let Ok(slot) = harness_slot.lock() {
-            if !crate::harness_status::snapshot_stale(&slot, now) && !slot.clients.is_empty() {
-                // `slot` is borrowed; collect first so the layout and
-                // panes borrows below do not fight it.
-                let candidates: Vec<(PaneId, PaneStatus, String)> = layout
-                    .panes
-                    .iter()
-                    .filter(|(_, lp)| {
-                        matches!(
-                            lp.status,
-                            PaneStatus::Running | PaneStatus::Idle | PaneStatus::Failed
-                        )
-                    })
-                    .filter_map(|(pid, lp)| {
-                        panes
-                            .get(pid)
-                            .map(|p| (*pid, lp.status, p.grid.title().to_string()))
-                    })
-                    .collect();
-                for (pid, current, title) in candidates {
-                    let st = crate::harness_status::status_for_title(&title, &slot);
-                    if let Some(want) = crate::harness_status::reconcile(current, st) {
-                        if let Some(lp) = layout.panes.get_mut(&pid) {
-                            lp.status = want;
-                            dirty = true;
-                        }
-                    }
-                }
-            }
-        }
-
         // Session persistence tick (dev-gated). Two steps, both cheap:
         //
-        // 1. Capture resume ids: the daemon snapshot already maps pane
-        //    titles to jcode sessions for status reconciliation; the same
-        //    match yields the session id `--resume` needs. Sticky on
-        //    purpose — a stale poll keeps the last known id, because an id
-        //    that *was* right is a better resurrection than none.
-        // 2. Snapshot + save when changed: serialize the tiny state and
-        //    write only when the bytes moved, so an idle session costs one
-        //    string compare per tick and zero I/O.
+        // Snapshot + save when changed: serialize the tiny state and write
+        // only when the bytes moved, so an idle session costs one string
+        // compare per tick and zero I/O.
         if session_path.is_some() && session_save_check.elapsed() >= crate::session::SAVE_POLL {
             session_save_check = Instant::now();
-            if let Ok(slot) = harness_slot.lock() {
-                if !slot.clients.is_empty() {
-                    for (pid, p) in panes.iter() {
-                        if !agent_panes.contains(pid) {
-                            continue;
-                        }
-                        if let Some(cs) =
-                            crate::harness_status::status_for_title(p.grid.title(), &slot)
-                        {
-                            if !cs.session_id.trim().is_empty() {
-                                session_resume_ids.insert(*pid, cs.session_id.clone());
-                            }
-                        }
-                    }
-                }
-            }
-            session_resume_ids.retain(|pid, _| layout.panes.contains_key(pid));
-            let snap = snapshot_session(
-                &layout,
-                &panes,
-                &agent_panes,
-                &agent_cmds,
-                &session_resume_ids,
-                spawn_dir.as_deref(),
-            );
+            let snap = snapshot_session(&layout, &panes, spawn_dir.as_deref());
             if let (Some(path), Some(json)) =
                 (session_path.as_deref(), crate::session::serialize(&snap))
             {
@@ -1340,7 +970,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                             match perform_reload(
                                 &layout,
                                 &panes,
-                                &agent_panes,
                                 spawn_dir.as_deref(),
                                 hatchery_owner,
                                 boot,
@@ -1406,14 +1035,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                             continue;
                         }
                         if let Some(pick) = dir_pick.as_mut() {
-                            let query = picker_paste_query(&text);
-                            if !query.is_empty() {
-                                pick.query.push_str(&query);
-                                pick.sel = 0;
-                            }
-                            continue;
-                        }
-                        if let Some(pick) = harness_pick.as_mut() {
                             let query = picker_paste_query(&text);
                             if !query.is_empty() {
                                 pick.query.push_str(&query);
@@ -1489,7 +1110,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                         | KeyCode::Char('\u{ac}')
                                         | KeyCode::Char('\u{2026}')
                                         | KeyCode::Char('\u{153}')
-                                        | KeyCode::Char('\u{a9}')
                                         | KeyCode::Char('\u{d3}')
                                         | KeyCode::Char('\u{d4}')
                                         | KeyCode::Char('\u{f8ff}')
@@ -1608,137 +1228,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                             dirty = true;
                             continue;
                         }
-                        // While the harness picker is open it owns the
-                        // keyboard, like the directory picker: printable keys
-                        // filter, arrows and ⌃/⌥+j/k move, ⏎ spawns, esc
-                        // cancels. A pick is remembered in the state file, so
-                        // there is no save key; the shell row spawns a plain
-                        // pane.
-                        if let Some(pick) = harness_pick.as_mut() {
-                            let mut chosen: Option<HarnessChoice> = None;
-                            let mut close = false;
-                            if let Some(d) = picker_step(&ke) {
-                                pick.step(d);
-                            } else {
-                                match ke.code {
-                                    KeyCode::Esc => close = true,
-                                    KeyCode::Backspace => {
-                                        pick.query.pop();
-                                        pick.sel = 0;
-                                    }
-                                    KeyCode::Enter => {
-                                        // Never on auto-repeat: the first Enter
-                                        // closes the overlay and remembers the
-                                        // pick, so a repeat would fall through to
-                                        // a fresh ⌥+; and fast-spawn a second
-                                        // pane from the memory just written.
-                                        if ke.kind != KeyEventKind::Repeat {
-                                            chosen = pick.current();
-                                            close = true;
-                                        }
-                                    }
-                                    KeyCode::Char(c)
-                                        if !ke.modifiers.contains(KeyModifiers::ALT)
-                                            && !ke.modifiers.contains(KeyModifiers::CONTROL) =>
-                                    {
-                                        pick.query.push(c);
-                                        pick.sel = 0;
-                                    }
-                                    _ => {}
-                                }
-                            }
-                            if close {
-                                harness_pick = None;
-                            }
-                            if let Some(choice) = chosen {
-                                // The focused pane is the *old* focus until the
-                                // spawn applies, so capture its cwd now: after
-                                // `layout.apply` the new pane owns focus and
-                                // there is no parent cwd left to read.
-                                let focused_cwd = focused_pane_cwd(
-                                    &layout,
-                                    &panes,
-                                    cfg.spawn_follows_focused_cwd(),
-                                    hatchery_owner,
-                                );
-                                match choice {
-                                    HarnessChoice::Shell => {
-                                        let v = Viewport::new(cols);
-                                        let f = FollowScroll::default();
-                                        let _ = layout.apply(Action::SpawnAgent, v, f);
-                                        if let Err(e) = sync_panes(
-                                            &mut layout,
-                                            &mut panes,
-                                            &tx,
-                                            (GridSize { cols, rows }, cell_pixels),
-                                            &agent_panes,
-                                            &agent_cmds,
-                                            spawn_dir.as_deref(),
-                                            focused_cwd.as_deref(),
-                                            &cfg,
-                                        ) {
-                                            tracing::error!("sync panes: {e}");
-                                        }
-                                    }
-                                    HarnessChoice::Listed(f) => {
-                                        spawn_picked_harness(
-                                            &f.cmd,
-                                            true,
-                                            &mut layout,
-                                            &mut panes,
-                                            &mut agent_panes,
-                                            &mut agent_cmds,
-                                            &tx,
-                                            (GridSize { cols, rows }, cell_pixels),
-                                            spawn_dir.as_deref(),
-                                            focused_cwd.as_deref(),
-                                            &cfg,
-                                            &mut harness_state,
-                                            harness_state_path.as_deref(),
-                                        );
-                                    }
-                                    HarnessChoice::Typed(cmd) => {
-                                        spawn_picked_harness(
-                                            &cmd,
-                                            false,
-                                            &mut layout,
-                                            &mut panes,
-                                            &mut agent_panes,
-                                            &mut agent_cmds,
-                                            &tx,
-                                            (GridSize { cols, rows }, cell_pixels),
-                                            spawn_dir.as_deref(),
-                                            focused_cwd.as_deref(),
-                                            &cfg,
-                                            &mut harness_state,
-                                            harness_state_path.as_deref(),
-                                        );
-                                    }
-                                }
-                            }
-                            dirty = true;
-                            continue;
-                        }
-                        // Harness-first scroll: an agent harness (jcode) owns
-                        // Ctrl+Shift+J/K natively, so when it is focused the
-                        // chord is forwarded to the child untouched instead of
-                        // scrolling gwae's history. Plain shells keep the gwae
-                        // three-line scroll. `key_bytes` emits kitty CSI-u for the
-                        // chord so a kitty-aware child decodes CONTROL|SHIFT.
-                        if is_harness_scroll_chord(&ke)
-                            && focused_pane(&layout).is_some_and(|pid| agent_panes.contains(&pid))
-                        {
-                            if let Some(pid) = focused_pane(&layout) {
-                                if let Some(p) = panes.get_mut(&pid) {
-                                    if p.grid.scroll_to_bottom() {
-                                        dirty = true;
-                                    }
-                                    let _ = p.writer.write_all(&key_bytes(&ke));
-                                    let _ = p.writer.flush();
-                                }
-                            }
-                            continue;
-                        }
                         if let Some(cmd) = handle_key(&ke) {
                             // Destructive commands never fire on auto-repeat:
                             // holding ⌥+q must not kill panes faster than the
@@ -1765,28 +1254,12 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                 Cmd::DirPick => {
                                     // Rebuilt on every open: repos are cloned and
                                     // deleted while gwae runs, and the scan is a
-                                    // handful of readdirs. Harness label sourced
-                                    // from the live resolution (override, memory,
-                                    // or lone install), so the title names the
-                                    // agent `⌥+;` would actually spawn.
-                                    let harness_label = {
-                                        let ordered =
-                                            harness_state.clone().order(crate::agent::detect());
-                                        match crate::agent::plan(
-                                            &cfg.default_agent,
-                                            &harness_state,
-                                            ordered,
-                                        ) {
-                                            crate::agent::Plan::Configured(cmd)
-                                            | crate::agent::Plan::Auto(cmd) => {
-                                                crate::tui::shell_split(&cmd)
-                                                    .first()
-                                                    .cloned()
-                                                    .unwrap_or_default()
-                                            }
-                                            _ => String::new(),
-                                        }
-                                    };
+                                    // handful of readdirs. The title label is the
+                                    // first word of the `agent` key.
+                                    let harness_label = crate::tui::shell_split(&cfg.agent)
+                                        .first()
+                                        .cloned()
+                                        .unwrap_or_default();
                                     let all = crate::spawndir::candidates(
                                         spawn_dir.as_deref(),
                                         &cfg.agent_dir,
@@ -1798,27 +1271,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                         query: String::new(),
                                         sel: 0,
                                         harness_label,
-                                    });
-                                    dirty = true;
-                                }
-                                Cmd::ForcePick => {
-                                    // `⌥+⇧+;`: the overlay opens unconditionally,
-                                    // ignoring the fast paths `⌥+;` takes. The
-                                    // notice mirrors the `⌥+;` overlay's own
-                                    // wording; the silent case is a healthy
-                                    // bypass of a remembered pick or lone
-                                    // install.
-                                    let ordered =
-                                        harness_state.clone().order(crate::agent::detect());
-                                    harness_pick = Some(HarnessPicker {
-                                        notice: force_pick_notice(
-                                            &cfg.default_agent,
-                                            &harness_state.last,
-                                            &ordered,
-                                        ),
-                                        all: ordered,
-                                        query: String::new(),
-                                        sel: 0,
                                     });
                                     dirty = true;
                                 }
@@ -1857,74 +1309,24 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                     // UI, while anything else opens the
                                     // overlay and spawns on confirm.
                                     if a == Action::SpawnAgent {
-                                        let ordered =
-                                            harness_state.clone().order(crate::agent::detect());
-                                        match crate::agent::plan(
-                                            &cfg.default_agent,
-                                            &harness_state,
-                                            ordered,
-                                        ) {
-                                            crate::agent::Plan::Configured(cmd)
-                                            | crate::agent::Plan::Auto(cmd) => {
-                                                // Capture before the apply: the
-                                                // new pane owns focus afterwards,
-                                                // and its cwd is not born yet.
-                                                let focused_cwd = focused_pane_cwd(
-                                                    &layout,
-                                                    &panes,
-                                                    cfg.spawn_follows_focused_cwd(),
-                                                    hatchery_owner,
-                                                );
-                                                let _ = layout.apply(a, v, f);
-                                                if let Some(pid) = focused_pane(&layout) {
-                                                    agent_panes.insert(pid);
-                                                    agent_cmds.insert(pid, cmd);
-                                                    if let Some(lp) = layout.panes.get_mut(&pid) {
-                                                        lp.status = PaneStatus::Running;
-                                                    }
-                                                }
-                                                pending_focused_cwd = focused_cwd;
-                                                needs_sync = true;
-                                            }
-                                            crate::agent::Plan::Missing { want, found } => {
-                                                harness_pick = Some(HarnessPicker {
-                                                    all: found,
-                                                    query: String::new(),
-                                                    sel: 0,
-                                                    notice: Some(format!(
-                                                        "`{want}` is not installed"
-                                                    )),
-                                                });
-                                            }
-                                            crate::agent::Plan::Choose(found) => {
-                                                let notice =
-                                                    if !harness_state.last.trim().is_empty() {
-                                                        Some(format!(
-                                                            "remembered `{}` is gone; pick another",
-                                                            harness_state.last.trim()
-                                                        ))
-                                                    } else {
-                                                        None
-                                                    };
-                                                harness_pick = Some(HarnessPicker {
-                                                    all: found,
-                                                    query: String::new(),
-                                                    sel: 0,
-                                                    notice,
-                                                });
-                                            }
-                                            crate::agent::Plan::NoneInstalled { .. } => {
-                                                harness_pick = Some(HarnessPicker {
-                                                    all: Vec::new(),
-                                                    query: String::new(),
-                                                    sel: 0,
-                                                    notice: Some(
-                                                        "No agent harness found — type a command or take a shell"
-                                                            .to_string(),
-                                                    ),
-                                                });
-                                            }
+                                        let focused_cwd = focused_pane_cwd(
+                                            &layout,
+                                            &panes,
+                                            cfg.spawn_follows_focused_cwd(),
+                                            hatchery_owner,
+                                        );
+                                        let _ = layout.apply(a, v, f);
+                                        if let Some(pid) = focused_pane(&layout) {
+                                            typeahead.insert(
+                                                pid,
+                                                crate::control::SpawnSpec {
+                                                    input: agent_line(&cfg.agent),
+                                                    ..Default::default()
+                                                },
+                                            );
                                         }
+                                        pending_focused_cwd = focused_cwd;
+                                        needs_sync = true;
                                         dirty = true;
                                         continue;
                                     }
@@ -1968,16 +1370,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                             let _ = p.writer.write_all(&bytes);
                                             let _ = p.writer.flush();
                                         }
-                                    }
-                                }
-                                Cmd::SmartJump => {
-                                    // Jump to the next pane that needs attention
-                                    // (failed > waiting > done), if any.
-                                    if let Some(target) = smart_jump_target(&layout) {
-                                        let v = Viewport::new(cols);
-                                        let f = FollowScroll::default();
-                                        let _ = layout.apply(Action::FocusPane(target), v, f);
-                                        dirty = true;
                                     }
                                 }
                                 Cmd::None => {}
@@ -2276,21 +1668,17 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
         // briefly after a chord on terminals that never send release events.
         let effective_alt_held =
             bare_alt_held || chord_alt_held || (native_modifiers && macos_option_held());
-        let cur_has_attention = has_attention(&layout);
-        if cur_has_attention != last_has_attention || effective_alt_held != last_alt_held {
+        if effective_alt_held != last_alt_held {
             dirty = true;
-            last_has_attention = cur_has_attention;
             last_alt_held = effective_alt_held;
         }
         let show_hud = hud_active;
         let show_center_minimap = effective_alt_held && !hud_active && cfg.minimap.show;
-        // Everything the overlay knows beyond the layout: what each pane is
-        // and how long it has been silent.
+        // Everything the overlay knows beyond the layout: dev build state.
         // Built only when the panel is actually up, so a normal frame pays
         // nothing for it.
         let hud_facts = if show_center_minimap && !show_hud {
             HudFacts {
-                dev: dev_mode,
                 build: {
                     #[cfg(unix)]
                     {
@@ -2327,7 +1715,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                         None
                     }
                 },
-                ..HudFacts::default()
             }
         } else {
             HudFacts::default()
@@ -2357,7 +1744,7 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
             );
             host_images.finish();
             if show_hud {
-                draw_center_hud(&mut frame, cols, rows, &pal, dev_mode);
+                draw_center_hud(&mut frame, cols, rows, &pal);
             }
             if show_center_minimap && !show_hud {
                 if let Some(plan) = &hud_plan {
@@ -2366,9 +1753,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
             }
             if let Some(pick) = &dir_pick {
                 draw_dir_picker(&mut frame, cols, rows, pick, &pal);
-            }
-            if let Some(pick) = &harness_pick {
-                draw_harness_picker(&mut frame, cols, rows, pick, &pal);
             }
             // Topmost: the destructive confirmation must never be obscured by
             // chrome that happens to be showing when the chord is pressed.
@@ -2420,8 +1804,7 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                 &mut panes,
                 &tx,
                 (GridSize { cols, rows }, cell_pixels),
-                &agent_panes,
-                &agent_cmds,
+                &mut typeahead,
                 spawn_dir.as_deref(),
                 pending_focused_cwd.as_deref(),
                 &cfg,
@@ -2455,14 +1838,7 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
         if layout.panes.is_empty() {
             crate::session::discard(path);
         } else {
-            let snap = snapshot_session(
-                &layout,
-                &panes,
-                &agent_panes,
-                &agent_cmds,
-                &session_resume_ids,
-                spawn_dir.as_deref(),
-            );
+            let snap = snapshot_session(&layout, &panes, spawn_dir.as_deref());
             if let Some(json) = crate::session::serialize(&snap) {
                 if let Err(e) = crate::session::save_serialized(path, &json) {
                     tracing::warn!("session save at quit: {e}");
@@ -2586,7 +1962,7 @@ mod tests {
                         p.grid.feed(&bytes);
                     }
                 }
-                Ok(PaneMsg::Exited(_)) | Ok(PaneMsg::Input(_)) => {}
+                Ok(PaneMsg::Exited(_)) | Ok(PaneMsg::Input(_)) | Ok(PaneMsg::Control(_)) => {}
                 Err(_) => {}
             }
         }
@@ -2710,7 +2086,7 @@ mod tests {
                         p.grid.feed(&bytes);
                     }
                 }
-                Ok(PaneMsg::Exited(_)) | Ok(PaneMsg::Input(_)) => {}
+                Ok(PaneMsg::Exited(_)) | Ok(PaneMsg::Input(_)) | Ok(PaneMsg::Control(_)) => {}
                 Err(_) => {}
             }
         }
@@ -2840,63 +2216,11 @@ mod tests {
         }
     }
 
-    fn notice_found(cmds: &[&str]) -> Vec<crate::agent::Found> {
-        cmds.iter()
-            .map(|c| crate::agent::Found {
-                cmd: c.to_string(),
-                label: c.to_string(),
-                path: std::path::PathBuf::from("/bin").join(c),
-            })
-            .collect()
-    }
-
     #[test]
-    fn the_force_pick_notice_bypasses_every_fast_path_silently_when_healthy() {
-        // The force-pick promise: a healthy remembered pick (or a lone
-        // install) still opens the picker rather than spawning. `plan` would
-        // resolve both of these to Configured/Auto, which is exactly what the
-        // force-pick chord must ignore.
-        let ordered = notice_found(&["claude"]);
-        assert_eq!(force_pick_notice("", "claude", &ordered), None);
-        // No memory, no override, several harnesses: the plain choose case
-        // carries no notice either.
-        let ordered = notice_found(&["claude", "aider"]);
-        assert_eq!(force_pick_notice("", "", &ordered), None);
-    }
-
-    #[test]
-    fn the_force_pick_notice_explains_overrides_stale_memory_and_empty_scans() {
-        // A missing override is named, mirroring the Missing plan arm.
-        let ordered = notice_found(&["claude"]);
-        assert_eq!(
-            force_pick_notice("jcode-not-real", "", &ordered),
-            Some("`jcode-not-real` is not installed".to_string())
-        );
-        // A stale remembered pick is named, mirroring the Choose notice.
-        assert_eq!(
-            force_pick_notice("", "gone-xyz", &ordered),
-            Some("remembered `gone-xyz` is gone; pick another".to_string())
-        );
-        // A live override is called out: it still wins for ⌥+;, so the pick
-        // here only steers this pane. It outranks memory, so with a stale
-        // pick alongside, the override is what the notice names.
-        // (`sh` stands in for an installed override; Windows has no sh, so
-        // these two arms are unix-only.)
-        #[cfg(unix)]
-        {
-            assert_eq!(
-                force_pick_notice("sh", "claude", &ordered),
-                Some("default_agent `sh` still wins for ⌥+;".to_string())
-            );
-            assert_eq!(
-                force_pick_notice("sh", "gone-xyz", &ordered),
-                Some("default_agent `sh` still wins for ⌥+;".to_string())
-            );
-        }
-        // Nothing installed at all: same line as the NoneInstalled overlay.
-        assert_eq!(
-            force_pick_notice("", "", &[]),
-            Some("No agent harness found — type a command or take a shell".to_string())
-        );
+    fn spawn_agent_types_the_agent_key_or_the_prompt() {
+        assert_eq!(agent_line("x"), "x");
+        assert_eq!(agent_line("  jcode --fast "), "jcode --fast");
+        assert!(agent_line("").ends_with(" agent"), "{}", agent_line(""));
+        assert!(agent_line("   ").ends_with(" agent"));
     }
 }

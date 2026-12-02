@@ -58,12 +58,8 @@ pub enum Group {
 pub enum Effect {
     /// A layout verb.
     Act(Action),
-    /// Smart-jump to the pane that needs the user.
-    SmartJump,
     /// Open the spawn-directory picker.
     DirPick,
-    /// Open the harness picker, ignoring the fast paths.
-    ForcePick,
     /// Toggle the cheat-sheet HUD.
     ToggleHud,
     /// Quit gwae.
@@ -167,13 +163,6 @@ pub const BINDS: &[Bind] = &[
         effect: Effect::Act(Action::MovePaneRight),
     },
     Bind {
-        trigger: Trigger::Chord('g'),
-        glyph: Some('\u{a9}'),
-        group: Group::Navigate,
-        desc: "smart jump",
-        effect: Effect::SmartJump,
-    },
-    Bind {
         trigger: Trigger::ModProse("↑/↓"),
         glyph: None,
         group: Group::Navigate,
@@ -208,13 +197,6 @@ pub const BINDS: &[Bind] = &[
         group: Group::Panes,
         desc: "new agent",
         effect: Effect::Act(Action::SpawnAgent),
-    },
-    Bind {
-        trigger: Trigger::ShiftChord(';'),
-        glyph: Some('\u{da}'),
-        group: Group::Panes,
-        desc: "pick agent",
-        effect: Effect::ForcePick,
     },
     Bind {
         trigger: Trigger::Chord('b'),
@@ -296,9 +278,9 @@ mod tests {
     fn labels_use_the_platform_modifier() {
         let g = BINDS
             .iter()
-            .find(|b| b.trigger == Trigger::Chord('g'))
+            .find(|b| b.trigger == Trigger::Chord('d'))
             .unwrap();
-        assert_eq!(g.label(), keys::chord("g"));
+        assert_eq!(g.label(), keys::chord("d"));
     }
 
     #[test]
@@ -307,7 +289,7 @@ mod tests {
         // for the rest. Require that kill, spawn, and jump are present so a new
         // user copying from the apex page can operate gwae.
         let readme = include_str!("../../../README.md");
-        for key in ["⌥+q", "⌥+;", "⌥+g", "⌥+h", "⌥+Enter"] {
+        for key in ["⌥+q", "⌥+;", "⌥+h", "⌥+Enter"] {
             assert!(readme.contains(key), "README documents {key}");
         }
     }

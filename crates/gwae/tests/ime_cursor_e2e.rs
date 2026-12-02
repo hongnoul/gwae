@@ -95,6 +95,7 @@ impl Session {
         cmd.env("GWAE_NO_UPDATE_CHECK", "1");
         cmd.arg("run");
         cmd.arg("/bin/sh ime-helper.sh");
+        cmd.env("GWAE_NO_CONTROL", "1");
         let child = pair
             .slave
             .spawn_command(cmd)

@@ -1,7 +1,7 @@
 //! Config file writes + hot-reload exec (verbatim move from `tui/mod.rs`).
 
 #[cfg(unix)]
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 #[cfg(unix)]
 use std::time::Instant;
 
@@ -46,7 +46,6 @@ pub(crate) fn write_harness_dir(
 pub(crate) fn perform_reload(
     layout: &Layout,
     panes: &HashMap<PaneId, PtyPane>,
-    agent_panes: &HashSet<PaneId>,
     spawn_dir: Option<&std::path::Path>,
     hatchery_owner: Option<PaneId>,
     boot: Instant,
@@ -67,7 +66,6 @@ pub(crate) fn perform_reload(
             pid: pane.child.process_id(),
             cols,
             rows,
-            is_agent: agent_panes.contains(pid),
         });
     }
     // Stable order so the new image rebuilds panes deterministically.

@@ -98,7 +98,7 @@ impl Session {
         std::fs::create_dir_all(dir.join("gwae")).expect("temp config dir");
         std::fs::write(
             dir.join("gwae/gwae.toml"),
-            "startup_panes = 1\ndefault_agent = \"jcode\"\ndefault_column_width = \"quarter\"\n\
+            "startup_panes = 1\nagent = \"jcode\"\ndefault_column_width = \"quarter\"\n\
              [minimap]\nshow = false\n\
              [update]\ncheck = false\n",
         )
@@ -197,11 +197,6 @@ impl Session {
         cmd.env("GWAE_KITTY_KEYBOARD", "0");
         cmd.env("GWAE_KITTY_GRAPHICS", "0");
         cmd.env("GWAE_NO_UPDATE_CHECK", "1");
-        // The sandbox's fake `jcode` (below) execs `tee received-paste`, so
-        // the harness-status poller running `jcode debug clients:map` would
-        // truncate the very file these tests assert on. No daemon exists
-        // here anyway: opt out.
-        cmd.env("GWAE_NO_HARNESS_STATUS", "1");
         cmd.env("GWAE_NO_NATIVE_MODIFIERS", "1");
         cmd.env("GWAE_TEST_CLIPBOARD", dir.join("clipboard"));
         cmd.env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
@@ -210,6 +205,7 @@ impl Session {
         }
         cmd.arg("run");
         cmd.arg(pane_cmd);
+        cmd.env("GWAE_NO_CONTROL", "1");
         let child = pair.slave.spawn_command(cmd).expect("spawn actual gwae");
         drop(pair.slave);
 
@@ -708,27 +704,12 @@ fn unbound_esc_v_reaches_the_child_without_a_clipboard_read() {
 #[test]
 fn native_paste_is_the_only_advertised_paste_shortcut() {
     let mut s = Session::start("");
+    s.send(b"\x1b/");
     s.wait_for("HUD advertises native paste", |s| {
         s.shown().contains("Cmd+V")
     });
     assert!(!s.shown().contains("⌥+v"), "{}", s.shown());
     eprintln!("observed paste UI: Cmd+V is the only advertised paste shortcut");
-}
-
-#[test]
-fn native_paste_reaches_a_marked_agent_once_without_a_clipboard_read() {
-    let mut s = Session::start_with("MUST_NOT_PASTE", "", "BRACKET_READY");
-    s.native_paste("/path/to/image.png\n\ntext");
-    s.send(b"PASTE_DONE");
-    s.wait_for("agent receives complete paste", |s| {
-        s.file("received-paste").ends_with(b"PASTE_DONE")
-    });
-    assert_eq!(
-        s.file("received-paste"),
-        b"\x1b[200~/path/to/image.png\r\rtext\x1b[201~PASTE_DONE"
-    );
-    assert!(s.file("clipboard.reads").is_empty());
-    eprintln!("observed marked-agent routing: one native paste block, clipboard reads=0");
 }
 
 #[test]

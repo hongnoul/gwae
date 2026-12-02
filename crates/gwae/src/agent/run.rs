@@ -1,123 +1,66 @@
-//! Gateway entry: decide, paint, and exec the chosen harness.
+//! `gwae agent`: ask once for the command `⌥+;` should type, save it as the
+//! top-level `agent` key, and run it now.
 
-use super::config::{fallback_shell, plan, Plan};
-use super::detect::detect;
-use super::detect::which;
-use super::picker::{prompt, render, Choice};
-use super::state::{save, HarnessState};
-use std::io::Write;
+use std::io::{BufRead, Write};
 use std::path::Path;
 
-#[cfg(unix)]
-fn exec(cmd: &str) -> ! {
-    use std::os::unix::process::CommandExt;
-    let argv = crate::tui::shell_split(cmd);
-    if argv.is_empty() {
-        std::process::exit(1);
+pub fn run(cfg_path: &Path) -> Result<(), i32> {
+    print!("Command for \u{2325}+; (e.g. jcode, claude, codex): ");
+    let _ = std::io::stdout().flush();
+    let mut line = String::new();
+    if std::io::stdin().lock().read_line(&mut line).is_err() {
+        return Ok(());
     }
-    let err = std::process::Command::new(&argv[0]).args(&argv[1..]).exec();
-    eprintln!("gwae agent: cannot run {}: {err}", argv[0]);
-    std::process::exit(127);
-}
-
-/// Windows has no `exec`, so run the child and forward its status.
-#[cfg(not(unix))]
-fn exec(cmd: &str) -> ! {
-    let argv = crate::tui::shell_split(cmd);
-    if argv.is_empty() {
-        std::process::exit(1);
+    let cmd = line.trim();
+    if cmd.is_empty() {
+        return Ok(());
     }
-    let status = std::process::Command::new(&argv[0])
-        .args(&argv[1..])
-        .status();
-    match status {
-        Ok(s) => std::process::exit(s.code().unwrap_or(1)),
+    if let Err(e) = save_agent(cfg_path, cmd) {
+        eprintln!("gwae agent: could not save {}: {e}", cfg_path.display());
+        return Err(1);
+    }
+    println!("saved to {}", cfg_path.display());
+    let shell = crate::tui::default_shell();
+    match std::process::Command::new(&shell)
+        .arg("-c")
+        .arg(cmd)
+        .status()
+    {
+        Ok(st) if st.success() => Ok(()),
+        Ok(st) => Err(st.code().unwrap_or(1)),
         Err(e) => {
-            eprintln!("gwae agent: cannot run {}: {e}", argv[0]);
-            std::process::exit(127);
+            eprintln!("gwae agent: {shell}: {e}");
+            Err(1)
         }
     }
 }
 
-// ANSI used by the picker. The gateway paints plain text into its own pane, so
-// it only needs colors and a couple of attributes, not a renderer.
-pub fn run(default_agent: &str, state: &HarnessState, state_path: &Path, print_only: bool) -> ! {
-    let found = state.order(detect());
-    let p = plan(default_agent, state, found);
-
-    if print_only {
-        match &p {
-            // Name the actual source: an override, a remembered pick, or a
-            // lone install are three different reasons to go straight there,
-            // and `--print` is how scripts tell them apart.
-            Plan::Configured(cmd) => {
-                let src = if !default_agent.trim().is_empty() {
-                    "default_agent"
-                } else {
-                    "remembered"
-                };
-                println!(
-                    "{src}: {cmd} [ok] -> {}",
-                    which(&crate::tui::shell_split(cmd)[0])
-                        .unwrap_or_default()
-                        .display()
-                )
-            }
-            Plan::Auto(cmd) => println!(
-                "auto: {cmd} [ok] (only one installed) -> {}",
-                which(&crate::tui::shell_split(cmd)[0])
-                    .unwrap_or_default()
-                    .display()
-            ),
-            _ => {
-                let (text, _) = render(&p);
-                print!("{text}");
-            }
-        }
-        std::process::exit(0);
+pub(crate) fn save_agent(cfg_path: &Path, cmd: &str) -> std::io::Result<()> {
+    let text = std::fs::read_to_string(cfg_path).unwrap_or_default();
+    let next = super::set_scalar_text(&text, "agent", &super::toml_string_pub(cmd));
+    if let Some(dir) = cfg_path.parent() {
+        std::fs::create_dir_all(dir)?;
     }
+    std::fs::write(cfg_path, next)
+}
 
-    // A remembered pick or a lone install execs silently and never interrupts
-    // the user. Only the picker paths paint.
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    let cmd = match p {
-        Plan::Configured(cmd) | Plan::Auto(cmd) => cmd,
-        Plan::NoneInstalled { .. } => {
-            // Still offer the typed escape hatch: "we found nothing" is a
-            // statement about our search, not about the user's machine.
-            let (text, _) = render(&p);
-            print!("{text}");
-            let _ = std::io::stdout().flush();
-            match prompt(0) {
-                Choice::Typed(cmd) => {
-                    let mut s = state.clone();
-                    s.record_pick(&cmd, false);
-                    let _ = save(state_path, &s);
-                    cmd
-                }
-                _ => fallback_shell(),
-            }
-        }
-        ref chooser => {
-            let (text, choices) = render(chooser);
-            print!("{text}");
-            let _ = std::io::stdout().flush();
-            let pick = match prompt(choices.len()) {
-                Choice::Listed(i) => choices.get(i).map(|c| (c.cmd.clone(), true)),
-                Choice::Typed(cmd) => Some((cmd, false)),
-                Choice::Shell => None,
-            };
-            match pick {
-                Some((pick, known)) => {
-                    let mut s = state.clone();
-                    s.record_pick(&pick, known);
-                    let _ = save(state_path, &s);
-                    pick
-                }
-                None => fallback_shell(),
-            }
-        }
-    };
-    // The harness owns the pane from here: same pid, same PTY, no wrapper.
-    exec(&cmd)
+    #[test]
+    fn saving_keeps_comments_and_tables_and_lands_at_top_level() {
+        let dir = std::env::temp_dir().join(format!("gwae-agent-save-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let p = dir.join("gwae.toml");
+        std::fs::write(&p, "# mine\nstartup_panes = 2\n\n[minimap]\nmax_rows = 4\n").unwrap();
+        save_agent(&p, "jcode --fast").unwrap();
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert!(text.starts_with("# mine\n"), "{text}");
+        let v: toml::Value = toml::from_str(&text).unwrap();
+        assert_eq!(v["agent"].as_str(), Some("jcode --fast"));
+        assert_eq!(v["minimap"]["max_rows"].as_integer(), Some(4));
+        assert!(v["minimap"].get("agent").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

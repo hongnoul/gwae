@@ -14,9 +14,14 @@
 //!
 //! In all of those the PTY master fds are closed by the kernel, the panes get
 //! a hangup, and *well-behaved* children die. Anything that escaped its
-//! process group on purpose (`nohup ... &`, a `setsid` daemon, a language
-//! server a pane's editor spawned) survives, invisible, forever. That is the
-//! "I killed gwae, why is this still running" report.
+//! process group (`nohup ... &`, `cmd &` under job control, a worker such a
+//! job forked) survives, invisible, forever. That is the "I killed gwae, why
+//! is this still running" report.
+//!
+//! What is *not* reaped: a process that called `setsid(2)` to start its own
+//! session. That is the explicit "outlive this terminal" contract tmux and
+//! screen honour, and the way shared daemons (the jcode server, tmux, ssh
+//! ControlMaster) detach. Reaping them killed state other panes depended on.
 //!
 //! So this module keeps a registry of live pane root pids that is readable
 //! from a signal handler, and reaps from three places:
@@ -31,11 +36,11 @@
 //! ## Why process *groups*, not just pids
 //!
 //! Each pane's child is spawned on a PTY slave, so it is a session leader with
-//! its own process group; its jobs land in that group's descendants. Signalling
-//! the group (`killpg`) reaches jobs the `ps`-based tree walk could miss
-//! because they were reparented to init between the snapshot and the kill.
-//! Both are used: the group catches the racy ones, the tree walk catches the
-//! ones that deliberately left the group.
+//! its own process group; its jobs land in that session. Signalling the group
+//! (`killpg`) is signal-safe and reaches the pane's foreground work at once.
+//! The `ps` + `getsid` session sweep catches the jobs that left the group
+//! (job control, `nohup`) but stayed in the session, including ones already
+//! reparented to init, which a parent-link walk would lose.
 
 #[cfg(unix)]
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -110,14 +115,15 @@ pub fn tracked() -> Vec<u32> {
         .collect()
 }
 
-/// SIGKILL every registered pane root, its process group, and its descendants.
+/// SIGKILL every registered pane root, its process group, and every other
+/// process in its session (see `tui::session_members`).
 ///
 /// Safe to call from normal code (it shells out to `ps` for the tree walk).
 /// The signal path uses [`reap_all_signal_safe`] instead.
 pub fn reap_all() {
     #[cfg(unix)]
     for pid in tracked() {
-        let kids = crate::tui::descendants(pid);
+        let kids = crate::tui::session_members(pid);
         unsafe {
             // Negative pid = "the whole process group", which is where a
             // pane's own jobs live.
@@ -391,12 +397,20 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("tmp dir");
         let pidfile = dir.join("bg.pid");
         // The shell backgrounds a sleep, records its pid, and then blocks. The
-        // sleep is in the shell's process group, so killpg reaches it.
-        let mut child = Command::new("sh")
-            .arg("-c")
-            .arg(format!("sleep 300 & echo $! > {}; wait", pidfile.display()))
-            .spawn()
-            .expect("spawn shell");
+        // shell leads its own session, exactly like a pane root on a PTY
+        // slave, so the sleep is in that session (and process group) and the
+        // session sweep reaches it.
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c")
+            .arg(format!("sleep 300 & echo $! > {}; wait", pidfile.display()));
+        unsafe {
+            use std::os::unix::process::CommandExt;
+            cmd.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+        let mut child = cmd.spawn().expect("spawn shell");
         let shell_pid = child.id();
         // Wait for the pid file to appear and be complete.
         let mut bg_pid = 0u32;

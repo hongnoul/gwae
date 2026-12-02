@@ -46,97 +46,6 @@ struct Session {
 }
 
 impl Session {
-    /// A session whose first pane is an agent pane (bare `gwae run`, past
-    /// onboarding, with `default_agent` pointing at `harness`), instead of
-    /// the plain `run sh` shell the other cases use. `harness` is an
-    /// executable on PATH that the gateway execs as the pane's child.
-    fn start_with_agent(harness: &str) -> (Session, std::path::PathBuf) {
-        static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "gwae-harness-scroll-e2e-{}-{}",
-            std::process::id(),
-            NEXT_ID.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        let bin = dir.join("bin");
-        std::fs::create_dir_all(bin.join("gwae")).expect("temp config dir");
-        std::fs::create_dir_all(dir.join("gwae")).expect("temp config dir");
-        // A fake harness that logs every byte it receives and holds the pane,
-        // so the test can prove the scroll chord reached the child. A
-        // `read`/`printf` loop, not `cat`: libc block-buffers `cat` to a
-        // file, so a few bytes would sit in the buffer past the test window,
-        // while each `printf >>` lands in the file synchronously.
-        //
-        // `#!/bin/bash`, not `sh`: the loop needs `read -n1`, which dash
-        // (Ubuntu's `/bin/sh`) rejects, killing the child on Linux while
-        // macOS's bash happily runs it. READY is written to the log file as
-        // well as to stdout, so the test waits on the file: gwae repaints
-        // incrementally, and a full clear (overlay dismiss) can wipe folded
-        // output from the reconstructed grid that is still on the real
-        // screen, which reads as "harness never started" on slow machines.
-        std::fs::write(
-            bin.join(harness),
-            "#!/bin/bash\nprintf 'HARNESS-READY\\n'\nprintf 'HARNESS-READY\\n' >> \"$HARNESS_LOG\"\nwhile IFS= read -r -n1 c; do printf '%s' \"$c\" >> \"$HARNESS_LOG\"; done\n",
-        )
-        .expect("write stub");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(bin.join(harness), std::fs::Permissions::from_mode(0o755))
-                .expect("chmod stub");
-        }
-        let log = dir.join("harness.log");
-        std::fs::write(
-            dir.join("gwae/gwae.toml"),
-            format!(
-                "onboarded = true\ndefault_column_width = \"full\"\ndefault_agent = \"{harness}\"\n[minimap]\nshow = false\n"
-            ),
-        )
-        .expect("write config");
-
-        let pair = native_pty_system()
-            .openpty(PtySize {
-                rows: ROWS,
-                cols: COLS,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .expect("openpty");
-        let mut cmd = CommandBuilder::new(executable());
-        cmd.env("XDG_CONFIG_HOME", &dir);
-        cmd.env("TERM", "xterm-256color");
-        cmd.env("PATH", format!("{}:/bin:/usr/bin", bin.display()));
-        cmd.env("HARNESS_LOG", &log);
-        cmd.arg("run");
-        let child = pair.slave.spawn_command(cmd).expect("spawn gwae");
-        drop(pair.slave);
-
-        let mut reader = pair.master.try_clone_reader().expect("reader");
-        let writer = pair.master.take_writer().expect("writer");
-        let (tx, rx) = channel::<Vec<u8>>();
-        std::thread::spawn(move || {
-            let mut buf = [0u8; 8192];
-            while let Ok(n) = reader.read(&mut buf) {
-                if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
-                    break;
-                }
-            }
-        });
-        (
-            Session {
-                rx,
-                writer,
-                child,
-                _master: pair.master,
-                screen: Vt100Grid::new(Size {
-                    rows: ROWS,
-                    cols: COLS,
-                }),
-            },
-            log,
-        )
-    }
-
     fn start() -> Session {
         static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
@@ -168,6 +77,7 @@ impl Session {
         // Setup must not run, and must never install anything.
         cmd.arg("run");
         cmd.arg("sh");
+        cmd.env("GWAE_NO_CONTROL", "1");
         let child = pair.slave.spawn_command(cmd).expect("spawn gwae");
         drop(pair.slave);
 
@@ -517,51 +427,5 @@ fn ctrl_shift_jk_scrolls_history_three_lines_at_a_time_like_jcode() {
         "observed three Ctrl+Shift+J presses: {:?}, restored live span exactly",
         s.span()
     );
-    s.kill();
-}
-
-#[test]
-fn ctrl_shift_jk_reaches_a_harness_pane_instead_of_scrolling_gwae() {
-    // Harness-first scrolling: when the focused pane is an agent pane, the
-    // same Kitty CSI-u chord the previous test sends must reach the child
-    // untouched (an inner jcode scrolls its own transcript) instead of
-    // moving gwae's history. The fake harness logs raw stdin bytes into a
-    // file, so the assertion reads the file for the forwarded chord.
-    let (mut s, log) = Session::start_with_agent("fake-harness");
-    s.settle(3.0);
-    s.send(b"\r");
-    s.settle(2.5);
-    // Wait on the log *file*, not on the reconstructed grid: the stub
-    // writes READY there at startup, and a file cannot be clobbered by a
-    // repaint the way folded grid cells can (see the stub comment).
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let mut logged = String::new();
-    while Instant::now() < deadline {
-        logged = std::fs::read_to_string(&log).unwrap_or_default();
-        if logged.contains("HARNESS-READY") {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(250));
-    }
-    assert!(
-        logged.contains("HARNESS-READY"),
-        "fake harness never started; log was {logged:?}\n{}",
-        s.render()
-    );
-
-    s.send(b"\x1b[107;6u");
-    s.send(b"\x1b[106;6u");
-    s.settle(2.0);
-    // gwae forwards the chord's kitty CSI-u form (see `key_bytes`), which
-    // the shell loop logs byte for byte into the file.
-    let logged = std::fs::read_to_string(&log).unwrap_or_default();
-    for chord in ["\x1b[107;6u", "\x1b[106;6u"] {
-        assert_eq!(
-            logged.matches(chord).count(),
-            1,
-            "{chord:?} must reach the harness exactly once, without local scroll expansion; log was {logged:?}\n{}",
-            s.render()
-        );
-    }
     s.kill();
 }

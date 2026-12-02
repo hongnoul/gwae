@@ -82,6 +82,7 @@ impl Idle {
         cmd.env("TERM", "xterm-256color");
         cmd.arg("run");
         cmd.arg("sleep 120");
+        cmd.env("GWAE_NO_CONTROL", "1");
         let child = pair.slave.spawn_command(cmd).expect("spawn gwae");
         drop(pair.slave);
 

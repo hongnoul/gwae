@@ -296,12 +296,6 @@ fn first_line(e: &str) -> String {
     e.lines().next().unwrap_or(e).trim().to_string()
 }
 
-/// Small text badge stamped onto the bottom frame row of the Option HUD
-/// while dev mode is on (`GWAE_DEV_RELOAD=1`).
-/// Plain text, not a palette change, so stable
-/// sessions (no env) render a plain frame.
-pub const DEV_BADGE: &str = " DEV ";
-
 /// One pane, as it must be described to the next image of gwae.
 ///
 /// Deliberately tiny: a raw fd, the pid it belongs to, and the size it was
@@ -321,12 +315,6 @@ pub struct PaneHandover {
     /// shape without resizing the child (which would reflow its output).
     pub cols: u16,
     pub rows: u16,
-    /// Whether this pane was created by `⌥+;`.
-    ///
-    /// Carried so the reloaded image's agent-pane set still describes the
-    /// same panes. It does not resurrect anything: a pane whose process dies
-    /// is closed rather than respawned.
-    pub is_agent: bool,
 }
 
 /// Everything the next image of gwae needs to continue this session.
@@ -343,9 +331,9 @@ pub struct Handover {
     /// The binary that was running, purely so the new image can log what it
     /// replaced when a reload misbehaves.
     pub from: PathBuf,
-    /// Milliseconds the old image had been up when it exec'd. The new
-    /// image shifts its quiet timers by this gap so panes do not flap
-    /// to attention across a reload. Defaults to 0 for old handovers.
+    /// Retired: milliseconds the old image had been up when it exec'd. It
+    /// once fed the activity heuristic's quiet timers, which are gone.
+    /// Still written for handover compatibility, never read. Defaults to 0.
     #[serde(default)]
     pub boot_ago_ms: u64,
     /// The pane focused at the last `⌥+d` pick, if focus has not left it,
@@ -635,7 +623,6 @@ mod tests {
                 pid: Some(4242),
                 cols: 80,
                 rows: 24,
-                is_agent: true,
             }],
             spawn_dir: Some(PathBuf::from("/tmp")),
             from: PathBuf::from("/usr/local/bin/gwae"),

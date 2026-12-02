@@ -26,7 +26,7 @@ fn setup(dir: &std::path::Path, args: &[&str]) -> (String, String, i32) {
     let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_gwae"));
     cmd.arg("setup").args(args).env("XDG_CONFIG_HOME", dir);
     // Never hold the Mac awake from a test.
-    // Deterministic PATH: no agent harnesses, no swiftc.
+    // Deterministic PATH: no swiftc.
     cmd.env("PATH", "/bin:/usr/bin");
     let out = cmd.output().expect("run gwae setup");
     (
@@ -42,14 +42,7 @@ fn print_lists_every_stage_without_writing() {
     let before = std::fs::read_to_string(dir.join("gwae/gwae.toml")).unwrap();
     let (out, _, code) = setup(&dir, &["--print"]);
     assert_eq!(code, 0, "print should exit cleanly");
-    for id in [
-        "config file",
-        "agent",
-        "updates",
-        "spawn dir",
-        "latency",
-        "focus",
-    ] {
+    for id in ["config file", "updates", "spawn dir", "latency", "focus"] {
         assert!(out.contains(id), "print missing stage {id}:\n{out}");
     }
     let after = std::fs::read_to_string(dir.join("gwae/gwae.toml")).unwrap();
@@ -131,7 +124,8 @@ fn doctor_contains_one_line_per_stage() {
     let out = cmd.output().expect("run gwae doctor");
     assert!(out.status.success());
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    for id in ["config file:", "agent:", "latency:"] {
+    for id in ["config file:", "latency:"] {
         assert!(text.contains(id), "doctor missing {id}:\n{text}");
     }
+    assert!(!text.contains("agent:"), "agent line is gone:\n{text}");
 }

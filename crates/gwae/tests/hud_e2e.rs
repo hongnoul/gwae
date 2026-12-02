@@ -93,6 +93,7 @@ impl Session {
         // OSC 0/2 name to show rather than a fixture we injected ourselves.
         // A file avoids relying on `run` to preserve nested shell quoting.
         cmd.arg("/bin/sh hud-helper.sh");
+        cmd.env("GWAE_NO_CONTROL", "1");
         let child = pair.slave.spawn_command(cmd).expect("spawn gwae");
         drop(pair.slave);
 
@@ -179,106 +180,6 @@ fn alt(key: u8) -> Vec<u8> {
 }
 const ALT_ENTER: &[u8] = b"\x1b\r";
 
-/// A quiet TUI without OSC 133. Redraw only for real SIGWINCH or input, and
-/// log signals independently so the test cannot pass by hiding status changes.
-#[cfg(unix)]
-const RESIZE_HELPER: &str = r#"#!/bin/sh
-stty -echo
-printf '\033]2;pane-%s\007' "$GWAE_PANE"
-redraw() {
-    printf '\033[2J\033[HREADY %s' "$GWAE_PANE"
-}
-trap 'printf "%s\n" "$GWAE_PANE" >> winch.log; redraw' WINCH
-trap 'exit 0' HUP TERM
-redraw
-while :; do
-    if read -r key; then
-        printf '\033]133;C\007\033[2;1HWORK %s' "$GWAE_PANE"
-    fi
-done
-"#;
-
-#[cfg(unix)]
-#[test]
-fn focusing_attention_panes_never_turns_redraws_into_work() {
-    // Fractional quarter widths reproduce the one-cell rounding-phase resize.
-    // Eight panes also leave startup panes offscreen until first visited.
-    let mut s = Session::start_with_helper(
-        "startup_panes = 8\n\
-         ",
-        RESIZE_HELPER,
-        142,
-        true,
-    );
-    // Hold the modifier via Kitty key reporting, independently of the user's
-    // keyboard. This keeps the dashboard visible even on a slow test runner.
-    s.send(b"\x1b[57443;3u");
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
-    loop {
-        s.peek(50);
-        let text = s.screen.visible_text();
-        if (1..=8).all(|n| text.contains(&format!("·{n}"))) {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "panes never became plain: {text}"
-        );
-    }
-    let before = std::fs::read_to_string(s.dir.join("winch.log")).unwrap_or_default();
-    // Both directions, including the first focus of previously hidden panes.
-    for (key, pane) in (1..8)
-        .map(|p| (b'l', p))
-        .chain((0..7).rev().map(|p| (b'h', p)))
-    {
-        s.send(&alt(key));
-        let mut painted = s.peek(250);
-        // The move itself may paint late on a loaded runner: keep reading
-        // until the title flips (bounded), but judge the no-`»` invariant
-        // over everything painted since the chord.
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while s.screen.title() != format!("pane-{pane}") {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "focus must actually move: title {:?}, wanted pane-{pane}",
-                s.screen.title()
-            );
-            painted.push_str(&s.peek(100));
-        }
-        assert!(s.screen.visible_text().contains('╭'), "HUD must be visible");
-        assert!(
-            s.screen.visible_text().contains("·1"),
-            "plain pane tiles must be visible"
-        );
-        assert!(
-            !visible(&painted).contains('»'),
-            "focus alone must never paint a running status: {}",
-            s.screen.visible_text()
-        );
-    }
-    assert_eq!(
-        std::fs::read_to_string(s.dir.join("winch.log")).unwrap_or_default(),
-        before,
-        "navigation must not send SIGWINCH to idle children"
-    );
-    // `Running` is an agent claim: these panes are plain shells (spawned via
-    // `run`, not `⌥+;`), so even a genuine OSC 133;C from one of them (an
-    // editor like lazyvim, a pager, any foreground command) must not paint a
-    // working status. The tile stays neutral.
-    s.send(b"work\r");
-    s.peek(250);
-    assert!(
-        !visible(&s.screen.visible_text()).contains('»'),
-        "a plain pane's 133;C must never claim running: {}",
-        s.screen.visible_text()
-    );
-    assert!(
-        s.screen.visible_text().contains("·1"),
-        "the plain pane's tile must stay neutral: {}",
-        s.screen.visible_text()
-    );
-}
-
 /// Add `n` columns to the focused strip, letting each PTY settle.
 fn widen(s: &mut Session, n: usize) {
     for _ in 0..n {
@@ -322,13 +223,51 @@ fn visible(raw: &str) -> String {
     out
 }
 
-/// Whether the centered dashboard frame is on screen. Pane frames start at
-/// column 0; the dashboard is centered, so its `╭` sits at x > 0. Reads the
-/// emulator grid (which tracks cursor positioning) rather than the raw byte
-/// stream (which has no newlines).
+/// Retro tile fills (the palette is enforced RGB with a bare config).
+/// Dashboard tiles are blank colored squares, so they are found by
+/// background color, not by any visible character.
+const PLAIN_BG: gwae_term::CColor = gwae_term::CColor::Rgb(0x3f, 0x3f, 0x3f);
+const RUNNING_BG: gwae_term::CColor = gwae_term::CColor::Rgb(0x00, 0x90, 0xff);
+const IDLE_BG: gwae_term::CColor = gwae_term::CColor::Rgb(0xff, 0xb0, 0x00);
+const FAILED_BG: gwae_term::CColor = gwae_term::CColor::Rgb(0xff, 0x00, 0x00);
+const FOCUS_BG: gwae_term::CColor = gwae_term::CColor::Rgb(0xff, 0xff, 0xff);
+const TILE_BGS: [gwae_term::CColor; 5] = [PLAIN_BG, RUNNING_BG, IDLE_BG, FAILED_BG, FOCUS_BG];
+
+/// Every dashboard tile on `grid`, left to right then top to bottom, as
+/// `(x, y, bg)`. A tile is a blank 2-cell run on a tile fill; longer runs of
+/// one fill (gapless squares) count as several tiles.
+fn tiles_on(grid: &impl gwae_term::TermGrid, cols: u16) -> Vec<(u16, u16, gwae_term::CColor)> {
+    let mut out = Vec::new();
+    for y in 0..30u16 {
+        let mut x = 1u16;
+        while x < cols {
+            let c = grid.cell(x, y);
+            if c.ch == ' ' && TILE_BGS.contains(&c.style.bg) {
+                let bg = c.style.bg;
+                let start = x;
+                while x < cols && grid.cell(x, y).ch == ' ' && grid.cell(x, y).style.bg == bg {
+                    x += 1;
+                }
+                let run = x - start;
+                for i in 0..run / 2 {
+                    out.push((start + i * 2, y, bg));
+                }
+            } else {
+                x += 1;
+            }
+        }
+    }
+    out
+}
+
+fn tiles(s: &Session) -> Vec<(u16, u16, gwae_term::CColor)> {
+    tiles_on(&s.screen, 140)
+}
+
+/// Whether the centered dashboard is on screen: no outline, so the panel is
+/// up when at least one blank tinted tile is.
 fn panel_up(s: &Session) -> bool {
-    use gwae_term::TermGrid;
-    (0..30).any(|y| (1..140).any(|x| s.screen.cell(x, y).ch == '╭'))
+    !tiles(s).is_empty()
 }
 
 #[test]
@@ -344,12 +283,8 @@ fn holding_the_modifier_reveals_a_dashboard_that_names_its_panes() {
     // Re-reveal until the frame is up: on a loaded runner one peek can miss
     // the ~180ms hold window.
     let shown = visible(&reveal_raw(&mut s));
-    // Spatial-only tiles: status glyph + column address, no hint text.
-    // Plain panes (no harness, no protocol) carry the neutral `·`.
-    assert!(
-        shown.contains("»") || shown.contains("!") || shown.contains("·"),
-        "dashboard should show spatial tiles (glyphs); got:\n{shown:?}"
-    );
+    // Spatial-only tiles: blank colored squares, no glyphs, no hint text.
+    assert_eq!(tiles(&s).len(), 4, "one tile per pane; got:\n{shown:?}");
     for token in ["attention", "1-9", "hjkl"] {
         assert!(
             !shown.contains(token),
@@ -406,18 +341,10 @@ fn option_digits_reach_the_pane_instead_of_jumping() {
     assert_eq!(before.len(), 4, "four columns stay alive: {before:?}");
 }
 
-/// Count dashboard tiles by their column addresses: the first pane of each
-/// column prints `glyph + column number` (`»1`, `·2`, `!3`, ...), so the set
-/// of addresses present is the set of live columns.
-fn tile_addresses(text: &str) -> Vec<usize> {
-    (1..=16)
-        .filter(|n| {
-            let n = n.to_string();
-            ["»", "·", "!", "✗"]
-                .iter()
-                .any(|g| text.contains(&format!("{g}{n}")))
-        })
-        .collect()
+/// Count dashboard tiles: tiles carry no identifiers, so the number of
+/// tiles is the number of live panes, addressed 1..=n.
+fn tile_addresses(s: &Session) -> Vec<usize> {
+    (1..=tiles(s).len()).collect()
 }
 
 /// Reveal the dashboard and return the live column addresses.
@@ -426,7 +353,7 @@ fn live_columns(s: &mut Session) -> Vec<usize> {
     loop {
         s.send(&alt(b'h'));
         s.peek(150);
-        let addrs = tile_addresses(&s.screen.visible_text());
+        let addrs = tile_addresses(s);
         if !addrs.is_empty() {
             return addrs;
         }
@@ -443,9 +370,15 @@ fn live_columns(s: &mut Session) -> Vec<usize> {
 /// the emulator screen) because some assertions strip styling from the
 /// stream itself.
 fn reveal_raw(s: &mut Session) -> String {
+    reveal_raw_with(s, b'h')
+}
+
+/// `reveal_raw` with a chosen chord key. `l` from the rightmost column is a
+/// focus no-op, so it reveals without moving focus onto tile 1.
+fn reveal_raw_with(s: &mut Session, key: u8) -> String {
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
     loop {
-        s.send(&alt(b'h'));
+        s.send(&alt(key));
         let raw = s.peek(150);
         if panel_up(s) {
             return raw;
@@ -456,244 +389,6 @@ fn reveal_raw(s: &mut Session) -> String {
             visible(&raw)
         );
     }
-}
-
-/// A fake `jcode` that answers `debug clients:map` with one session whose
-/// lifecycle status comes from `$GWAE_DOUBLE_STATUS` (`ready` or `running`).
-/// The agent pane titles itself `jcode pond` (a real OSC 0/2 title, the same
-/// channel a live harness uses).
-///
-/// The double serves both roles: with `debug clients:map` argv it answers
-/// the poller; otherwise (spawned as the pane's harness) it titles the pane
-/// and then behaves per `$GWAE_DOUBLE_MODE`: `chatty` ticks forever (a done
-/// client the heuristic would hold at `Running`), `quiet` prints once and
-/// goes silent (a generating client in a quiet stretch the heuristic would
-/// flap to `!`).
-#[cfg(unix)]
-const DAEMON_DOUBLE: &str = r#"#!/bin/sh
-if [ "$1" = "debug" ] && [ "$2" = "clients:map" ]; then
-    printf '{"count":1,"clients":[{"session_id":"session_pond_1_abc","friendly_name":"pond","status":"%s","working_dir":"/tmp"}]}' "${GWAE_DOUBLE_STATUS:-ready}"
-    exit 0
-fi
-printf '\033]0;jcode pond\007'
-if [ "${GWAE_DOUBLE_MODE:-chatty}" = "quiet" ]; then
-    printf 'working'
-    exec sleep 60
-fi
-while :; do printf '\033[2;1Htick %s' "$(date +%S)"; sleep 1; done
-"#;
-
-/// Spawn gwae with the daemon double on PATH and no `run` arg, so pane 1.1
-/// boots the startup-harness path as a genuine agent pane running the
-/// double. `status` is the daemon verdict (`ready`/`running`), `mode` the
-/// pane behavior (`chatty`/`quiet`). The double inherits both via env.
-#[cfg(unix)]
-fn spawn_with_double(status: &str, mode: &str, tag: &str) -> Session {
-    use std::os::unix::fs::PermissionsExt;
-    let root = std::env::var_os("JCODE_SCRATCH_DIR")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    let dir = root.join(format!("gwae-hud-daemon-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("gwae")).expect("temp config dir");
-    std::fs::create_dir_all(dir.join("bin")).expect("temp bin dir");
-    std::fs::write(dir.join("bin/jcode"), DAEMON_DOUBLE).expect("write double");
-    std::fs::set_permissions(
-        dir.join("bin/jcode"),
-        std::fs::Permissions::from_mode(0o755),
-    )
-    .expect("chmod double");
-    // No `run` command: pane 1.1 resolves the lone `jcode` on PATH as its
-    // startup harness, so it is a genuine agent pane running the double.
-    std::fs::write(dir.join("gwae/gwae.toml"), "startup_panes = 1\n").expect("write config");
-
-    let pair = native_pty_system()
-        .openpty(PtySize {
-            rows: 30,
-            cols: 140,
-            pixel_width: 0,
-            pixel_height: 0,
-        })
-        .expect("openpty");
-    let executable =
-        std::env::var_os("GWAE_E2E_BIN").unwrap_or_else(|| env!("CARGO_BIN_EXE_gwae").into());
-    let mut cmd = CommandBuilder::new(executable);
-    cmd.env_clear();
-    cmd.cwd(&dir);
-    cmd.env("HOME", &dir);
-    cmd.env("XDG_CONFIG_HOME", &dir);
-    cmd.env("XDG_CACHE_HOME", dir.join("cache"));
-    cmd.env("XDG_DATA_HOME", dir.join("data"));
-    cmd.env("TERM", "xterm-256color");
-    cmd.env("SHELL", "/bin/sh");
-    cmd.env(
-        "PATH",
-        format!("{}:/usr/bin:/bin", dir.join("bin").display()),
-    );
-    cmd.env("GWAE_DOUBLE_STATUS", status);
-    cmd.env("GWAE_DOUBLE_MODE", mode);
-    cmd.env("ENV", "/dev/null");
-    cmd.env("GWAE_NO_UPDATE_CHECK", "1");
-    cmd.env("GWAE_LOG", "off");
-    cmd.env("GWAE_NO_NATIVE_MODIFIERS", "1");
-    // No `run` arg: pane 1.1 boots the startup-harness path.
-    let child = pair.slave.spawn_command(cmd).expect("spawn gwae");
-    drop(pair.slave);
-    let mut reader = pair.master.try_clone_reader().expect("reader");
-    let writer = pair.master.take_writer().expect("writer");
-    let (tx, rx) = channel::<Vec<u8>>();
-    std::thread::spawn(move || {
-        let mut buf = [0u8; 8192];
-        while let Ok(n) = reader.read(&mut buf) {
-            if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
-                break;
-            }
-        }
-    });
-    Session {
-        rx,
-        writer,
-        child,
-        _master: pair.master,
-        screen: Vt100Grid::new(Size {
-            rows: 30,
-            cols: 140,
-        }),
-        dir,
-    }
-}
-
-/// A finished agent TUI keeps repainting (spinner frames, ambient toasts),
-/// so the activity heuristic alone holds `Running` forever. The daemon's
-/// `ready` verdict must demote that tile to `!` (idle, wants attention).
-#[cfg(unix)]
-#[test]
-fn a_settled_daemon_session_demotes_a_chatty_running_tile() {
-    let mut s = spawn_with_double("ready", "chatty", "settled");
-    let _ = s.drain();
-    // The pane ticks forever, so the activity heuristic alone would claim
-    // `Running`; the daemon says `ready`, so the tile must settle at `!`
-    // within a few poll intervals and never stick at `»`.
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
-    loop {
-        let shown = visible(&reveal_raw(&mut s));
-        assert!(
-            !shown.contains("»1"),
-            "daemon says ready but the tile is stuck running: {shown:?}"
-        );
-        if shown.contains("!1") {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "tile never settled to idle: {shown:?}"
-        );
-        std::thread::sleep(Duration::from_millis(500));
-    }
-    s.kill();
-}
-
-/// A generating agent in a quiet stretch (a long tool call with no redraw)
-/// goes silent past the quiet window. The heuristic alone would flap the
-/// tile to `!` mid-turn; the daemon's `running` verdict must hold it at `»`.
-#[cfg(unix)]
-#[test]
-fn a_busy_daemon_session_holds_a_quiet_tile_running() {
-    let mut s = spawn_with_double("running", "quiet", "busy");
-    let _ = s.drain();
-    // Wait out the quiet window first: the tile may legitimately start at
-    // `»` (fresh output) and only the daemon keeps it there once silence
-    // passes 4s. From then on it must never flap to `!`.
-    std::thread::sleep(Duration::from_secs(6));
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    loop {
-        let shown = visible(&reveal_raw(&mut s));
-        assert!(
-            !shown.contains("!1"),
-            "daemon says running but the tile flapped to idle: {shown:?}"
-        );
-        if shown.contains("»1") {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "tile never held running: {shown:?}"
-        );
-        std::thread::sleep(Duration::from_millis(500));
-    }
-    s.kill();
-}
-
-/// A harness pane has no OSC 133 (jcode emits none), so the daemon's
-/// failure verdict is its *only* path to `✗`. A crashed session's tile
-/// must paint the failed glyph, not the generic wants-attention `!` the
-/// settled path produces.
-#[cfg(unix)]
-#[test]
-fn a_failed_daemon_session_paints_the_failed_glyph() {
-    let mut s = spawn_with_double("failed", "chatty", "failed");
-    let _ = s.drain();
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
-    loop {
-        let shown = visible(&reveal_raw(&mut s));
-        if shown.contains("✗1") {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "tile never showed the failure verdict: {shown:?}"
-        );
-        std::thread::sleep(Duration::from_millis(500));
-    }
-    s.kill();
-}
-
-/// The verdict-then-prompt read that made `Failed` unrenderable before the
-/// sticky rule: a shell-integrated pane emits `133;D;1` (failed) and its
-/// prompt's `133;A` in one burst. The ✗ must survive to the dashboard, and
-/// a new command start must clear it back to a live status.
-#[cfg(unix)]
-#[test]
-fn a_shell_failure_verdict_survives_its_own_prompt() {
-    // The helper emits the exact burst a real fish/zsh integration writes
-    // after a failed command, then waits; on any input it starts a new
-    // "command" (133;C), which must clear the verdict.
-    const FAILING_SHELL: &str = "#!/bin/sh\n\
-        stty -echo\n\
-        printf '\\033]2;pane-failed\\007'\n\
-        printf '\\033]133;D;1\\007\\033]133;A\\007$ '\n\
-        while read -r _; do\n\
-            printf '\\033]133;C\\007working...'\n\
-        done\n";
-    let mut s = Session::start_with_helper("startup_panes = 1\n", FAILING_SHELL, 140, true);
-    let _ = s.drain();
-    // The ✗ verdict must reach the dashboard tile and stick there.
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
-    loop {
-        let shown = visible(&reveal_raw(&mut s));
-        if shown.contains("✗1") {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the failure verdict never survived the prompt: {shown:?}"
-        );
-    }
-    // A new command start clears it: the pane moved on. (The helper is a
-    // plain pane, so `133;C` reads neutral `·`, not the agent-only `»`.)
-    s.send(b"\r");
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
-    loop {
-        let shown = visible(&reveal_raw(&mut s));
-        if !shown.contains("✗1") {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "a new command must clear the stale verdict: {shown:?}"
-        );
-    }
-    s.kill();
 }
 
 /// Reveal the dashboard until `cond` holds on the emulator screen.
@@ -811,7 +506,7 @@ fn held_kill_repeats_cannot_outrun_the_dashboard() {
 }
 
 #[test]
-fn dashboard_footer_is_tally_not_key_hints() {
+fn dashboard_has_no_footer() {
     let mut s = Session::start("");
     let _ = s.drain();
     widen(&mut s, 3);
@@ -819,9 +514,16 @@ fn dashboard_footer_is_tally_not_key_hints() {
     // after the hold lapses.
     let shown = visible(&reveal_raw(&mut s));
     assert!(panel_up(&s), "dashboard still appears: {shown:?}");
+    let t = tiles(&s);
+    assert!(!t.is_empty(), "tiles remain: {shown:?}");
+    // No footer row: the row under the (single) strip row carries no tally
+    // text across the panel's span, only the panel fill.
+    let y = t.iter().map(|t| t.1).max().unwrap() + 1;
+    let (x0, x1) = (t.first().unwrap().0, t.last().unwrap().0 + 2);
+    let below: String = (x0..x1).map(|x| s.screen.cell(x, y).ch).collect();
     assert!(
-        shown.contains('»') || shown.contains('!') || shown.contains('·'),
-        "tiles remain: {shown:?}"
+        below.trim().is_empty(),
+        "no footer under the tiles: {below:?}"
     );
     for token in ["attention", "1-9 col", "hjkl", "keys"] {
         assert!(
@@ -844,32 +546,19 @@ fn terminal_dashboard_addresses_use_native_colors_without_palette_queries() {
     let mut s = Session::start("");
     let _ = s.drain();
     widen(&mut s, 3);
-    // The panel paints over several frames; on a loaded runner one peek can
-    // catch it mid-paint (frame up, map tiles not yet), so re-reveal and
-    // re-collect until the map row parses rather than asserting on the
-    // first window. Each chord re-opens the hold, so resending is free.
+    // The panel paints over several frames; re-reveal until at least two
+    // tiles are on the probe grid. Each chord re-opens the hold.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     let raw = loop {
         s.send(&alt(b'h'));
         let raw = s.peek(150);
-        if visible(&raw).contains('╭') {
-            let mut probe = Vt100Grid::new(Size {
-                cols: 140,
-                rows: 30,
-            });
-            probe.feed(raw.as_bytes());
-            let found = (0..30).any(|y| {
-                (1..140)
-                    .filter(|&x| {
-                        probe.cell(x, y).ch.is_ascii_digit()
-                            && matches!(probe.cell(x - 1, y).ch, '»' | '·' | '!' | '✗')
-                    })
-                    .count()
-                    >= 2
-            });
-            if found {
-                break raw;
-            }
+        let mut probe = Vt100Grid::new(Size {
+            cols: 140,
+            rows: 30,
+        });
+        probe.feed(raw.as_bytes());
+        if tiles_on(&probe, 140).len() >= 2 {
+            break raw;
         }
         assert!(
             std::time::Instant::now() < deadline,
@@ -878,59 +567,41 @@ fn terminal_dashboard_addresses_use_native_colors_without_palette_queries() {
         );
     };
     s.kill();
-    assert!(
-        visible(&raw).contains('╭'),
-        "dashboard must actually appear"
-    );
+    // The real assertion: no OSC 10/11/4 palette query was ever written.
+    for q in ["\x1b]10;?", "\x1b]11;?", "\x1b]4;"] {
+        assert!(!raw.contains(q), "no palette query {q:?} may be emitted");
+    }
     let mut grid = Vt100Grid::new(Size {
         cols: 140,
         rows: 30,
     });
     grid.feed(raw.as_bytes());
-    let mut addresses = 0;
-    let mut bold = 0;
-    // Identify the map by geometry, not the old underline/color behavior.
-    let map_y = (0..30)
-        .find(|&y| {
-            (1..140)
-                .filter(|&x| {
-                    grid.cell(x, y).ch.is_ascii_digit()
-                        && matches!(grid.cell(x - 1, y).ch, '»' | '·' | '!' | '✗')
-                })
-                .count()
-                >= 2
-        })
-        .expect("a populated minimap row");
-    for y in [map_y] {
-        for x in 0..140 {
-            let c = grid.cell(x, y);
-            // The dashboard's address signature is a status glyph + digit.
-            if c.ch.is_ascii_digit()
-                && x > 0
-                && matches!(grid.cell(x - 1, y).ch, '»' | '·' | '!' | '✗')
-            {
-                addresses += 1;
-                // Retro chrome: tiles carry explicit RGB fills (white focus,
-                // full-intensity status tints) with black/white contrast ink,
-                // never the terminal default pair.
-                assert!(
-                    matches!(c.style.bg, CColor::Rgb(..)),
-                    "address at ({x}, {y}) should sit on a retro tint, got {:?}",
-                    c.style.bg
-                );
-                assert!(
-                    matches!(c.style.fg, CColor::Rgb(..)),
-                    "address ink at ({x}, {y}) should be contrast ink, got {:?}",
-                    c.style.fg
-                );
-                assert!(!c.style.underline, "no focus underline at ({x}, {y})");
-                bold += usize::from(c.style.bold);
-            }
-        }
-    }
+    // Tiles are blank, so they are found by their retro RGB fill (tiles_on
+    // only matches RGB fills by construction). Under an indexed/native
+    // palette tile_colors maps fills to the terminal Default and tiles would
+    // be invisible; that is accepted, and this test runs retro (bare config),
+    // so it checks the cells that exist rather than tile visibility there.
+    let found = tiles_on(&grid, 140);
     assert!(
-        addresses >= 2,
-        "must inspect real minimap addresses, got {addresses}"
+        found.len() >= 2,
+        "must inspect real tiles, got {}",
+        found.len()
     );
+    let mut bold = 0;
+    for (x, y, _) in found {
+        let c = grid.cell(x, y);
+        assert!(
+            matches!(c.style.bg, CColor::Rgb(..)),
+            "tile at ({x}, {y}) bg {:?}",
+            c.style.bg
+        );
+        assert!(
+            matches!(c.style.fg, CColor::Rgb(..)),
+            "tile at ({x}, {y}) fg {:?}",
+            c.style.fg
+        );
+        assert!(!c.style.underline, "no focus underline at ({x}, {y})");
+        bold += usize::from(c.style.bold);
+    }
     assert!(bold > 0, "the focused tile stays bold");
 }
