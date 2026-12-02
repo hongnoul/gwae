@@ -14,7 +14,7 @@ use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, size as term_size, EnterAlternateScreen,
 };
-use gwae_layout::{Action, FollowScroll, Layout, PaneId, PaneStatus, Viewport};
+use gwae_layout::{Action, FollowScroll, Layout, PaneId, Viewport};
 use gwae_term::{Cell, Size as GridSize, TermGrid};
 
 use crate::config::Config;

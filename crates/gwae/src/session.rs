@@ -24,9 +24,10 @@
 //!
 //! ## Gate
 //!
-//! `GWAE_SESSION_RESTORE=1` only. Optimized for jcode (the session-id
-//! mapping rides the existing `harness_status` daemon poll); other harnesses
-//! respawn fresh in their cwd. Not shipped as default behavior.
+//! `GWAE_SESSION_RESTORE=1` only. Nothing captures new jcode session ids
+//! any more (the daemon poll is gone); a restored session re-saves only the
+//! resume ids it was loaded with, and other panes respawn fresh in their cwd.
+//! Not shipped as default behavior.
 
 use std::path::{Path, PathBuf};
 

@@ -343,9 +343,9 @@ pub struct Handover {
     /// The binary that was running, purely so the new image can log what it
     /// replaced when a reload misbehaves.
     pub from: PathBuf,
-    /// Milliseconds the old image had been up when it exec'd. The new
-    /// image shifts its quiet timers by this gap so panes do not flap
-    /// to attention across a reload. Defaults to 0 for old handovers.
+    /// Retired: milliseconds the old image had been up when it exec'd. It
+    /// once fed the activity heuristic's quiet timers, which are gone.
+    /// Still written for handover compatibility, never read. Defaults to 0.
     #[serde(default)]
     pub boot_ago_ms: u64,
     /// The pane focused at the last `⌥+d` pick, if focus has not left it,

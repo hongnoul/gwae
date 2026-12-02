@@ -7,12 +7,6 @@ use super::render::chrome_rows;
 use super::*;
 use std::time::Duration;
 
-/// How long a pane without OSC 133 shell integration must stay silent before
-/// the activity heuristic calls it idle ("wants attention") instead of
-/// working. Long enough that a compiler pausing between crates doesn't
-/// flicker, short enough that a finished agent surfaces quickly.
-const QUIET_AFTER: Duration = Duration::from_secs(4);
-
 /// How long after boot a sole agent pane's instant death falls back to the
 /// gateway picker instead of quitting gwae. A broken remembered command dies
 /// in well under a second; a real session the user chose to leave lasts
@@ -101,12 +95,6 @@ fn spawn_picked_harness(
     if let Some(pid) = focused_pane(layout) {
         agent_panes.insert(pid);
         agent_cmds.insert(pid, cmd.to_string());
-        // Fresh allocs default to `Plain`; an agent spawn is positive
-        // evidence of work, so claim `Running` up front. The OSC protocol
-        // or the quiet heuristic corrects it from here.
-        if let Some(lp) = layout.panes.get_mut(&pid) {
-            lp.status = PaneStatus::Running;
-        }
     }
     if let Err(e) = sync_panes(
         layout,
@@ -393,24 +381,12 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
             }
         }
     }
-    // Clock continuity: adopted panes start their `last_output` at
-    // adoption (see `adopt_pane`), so quiet ages measure from the exec,
-    // not from zero. The sub-second exec gap is negligible next to the
-    // 4s quiet window; no shift needed.
     // Ask (at most once a day, on a background thread) whether a newer gwae
     // exists. Started here so the request overlaps pane spawn instead of
     // adding to startup; the answer lands in a slot the main loop reads, and
     // a session that ends first simply never sees it. Nothing is ever
     // installed by this: the notice names the command and stops.
     let update_slot = crate::update::spawn_check(cfg.update.check, cfg.update.source_detected());
-    // Authoritative harness status from the jcode daemon (`clients:map`):
-    // a finished agent TUI keeps emitting maintenance output (spinner
-    // redraws, cross-session notification toasts), so the activity
-    // heuristic alone paints `Running` forever. The daemon knows which
-    // sessions are actually generating; the loop reconciles `Running`
-    // tiles against this snapshot below. Same detached-thread-plus-slot
-    // shape as the update check: the loop only ever locks briefly.
-    let harness_slot = crate::harness_status::spawn_poll();
     let (tx, rx) = channel::<PaneMsg>();
     // Input forwarder: a dedicated thread blocks in `event::read()` and
     // forwards every host terminal event into the same channel the PTY
@@ -640,11 +616,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
             if let Some(cmd) = first_agent_cmd {
                 agent_cmds.insert(*pid, cmd);
             }
-            // Fresh allocs are `Plain`; pane 1.1 spawning a harness is
-            // positive evidence of work.
-            if let Some(lp) = layout.panes.get_mut(pid) {
-                lp.status = PaneStatus::Running;
-            }
         }
     }
     // Panes that were agent panes before a reload stay marked as such.
@@ -669,11 +640,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
         agent_panes.insert(*pid);
         if let Some(cmd) = &rec.agent_cmd {
             agent_cmds.insert(*pid, cmd.clone());
-        }
-        // An agent respawn is positive evidence of work, same claim the
-        // ⌥+; spawn makes; the OSC protocol or the daemon corrects it.
-        if let Some(lp) = layout.panes.get_mut(pid) {
-            lp.status = PaneStatus::Running;
         }
     }
     // An adopted pane's grid starts empty (contents are not carried across a
@@ -853,15 +819,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                             host_kitty_graphics,
                             cfg.image_pane == crate::config::ImagePane::Auto,
                         );
-                        p.last_output = Instant::now();
-                        // Fresh output from an *agent* pane: working
-                        // (activity heuristic). A plain shell's output
-                        // claims nothing.
-                        if agent_panes.contains(&pid) {
-                            if let Some(lp) = layout.panes.get_mut(&pid) {
-                                lp.status = PaneStatus::Running;
-                            }
-                        }
                         dirty = true;
                     }
                 }
@@ -965,131 +922,14 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
             }
         }
 
-        // Activity heuristic for *agent* panes that never speak OSC 133
-        // (agent TUIs without shell integration): output within the window
-        // means "working", silence past it flips to "wants attention" so the
-        // minimap and smart-jump still triage them. Panes with real shell
-        // integration are owned by the explicit protocol above and skipped
-        // here; plain (non-agent) panes are skipped entirely — their output
-        // claims nothing and they stay `Plain`.
-        //
-        // Panes the daemon already covers skip the heuristic: otherwise a
-        // quiet-but-busy pane would flap every frame (heuristic writes
-        // `Idle`, daemon writes `Running` back), repainting the frame for
-        // no visible change. The daemon verdict below is the persistent
-        // answer for those panes.
-        let now = Instant::now();
-        let daemon_covers: std::collections::HashSet<PaneId> = match harness_slot.lock() {
-            Ok(slot)
-                if !crate::harness_status::snapshot_stale(&slot, now)
-                    && !slot.clients.is_empty() =>
-            {
-                panes
-                    .iter()
-                    .filter_map(|(pid, p)| {
-                        crate::harness_status::status_for_title(p.grid.title(), &slot).map(|_| *pid)
-                    })
-                    .collect()
-            }
-            _ => std::collections::HashSet::new(),
-        };
-        for (pid, p) in panes.iter() {
-            if !agent_panes.contains(pid) || daemon_covers.contains(pid) {
-                continue;
-            }
-            let quiet = now.duration_since(p.last_output) >= QUIET_AFTER;
-            let want = if quiet {
-                PaneStatus::Idle
-            } else {
-                PaneStatus::Running
-            };
-            if let Some(lp) = layout.panes.get_mut(pid) {
-                if lp.status != want {
-                    lp.status = want;
-                    dirty = true;
-                }
-            }
-        }
-
-        // Authoritative override from the jcode daemon, in both directions:
-        // a finished agent TUI keeps emitting maintenance output (periodic
-        // redraws, ambient notification toasts), so the heuristic above can
-        // hold `Running` forever on a done client — demote that tile to
-        // `Idle` (done, waiting on the user), or to `Failed` when the daemon
-        // says the turn broke. Conversely a generating agent
-        // in a quiet stretch (a long tool call with no redraw) goes silent
-        // past the quiet window — hold that tile at `Running` instead of
-        // flapping to attention mid-turn. A `Failed` tile is included only
-        // so a daemon-busy session (a retry started) un-fails to `Running`;
-        // a failed shell verdict on a settled session stands (`reconcile`
-        // returns `None` for it). Unknown panes (no title match, no daemon,
-        // stale snapshot) keep the heuristic.
-        //
-        // The mapping is the pane's terminal title, which embeds the
-        // session short name (`jcode Iwazaru`, `Release planning (fox)`).
-        // Fresh panes with no title yet simply miss and retry next frame.
-        // Staleness reads the snapshot's own refresh clock (stamped by the
-        // poller on every success), so a healthy poller never ages out no
-        // matter how long the session has lived.
-        if let Ok(slot) = harness_slot.lock() {
-            if !crate::harness_status::snapshot_stale(&slot, now) && !slot.clients.is_empty() {
-                // `slot` is borrowed; collect first so the layout and
-                // panes borrows below do not fight it.
-                let candidates: Vec<(PaneId, PaneStatus, String)> = layout
-                    .panes
-                    .iter()
-                    .filter(|(_, lp)| {
-                        matches!(
-                            lp.status,
-                            PaneStatus::Running | PaneStatus::Idle | PaneStatus::Failed
-                        )
-                    })
-                    .filter_map(|(pid, lp)| {
-                        panes
-                            .get(pid)
-                            .map(|p| (*pid, lp.status, p.grid.title().to_string()))
-                    })
-                    .collect();
-                for (pid, current, title) in candidates {
-                    let st = crate::harness_status::status_for_title(&title, &slot);
-                    if let Some(want) = crate::harness_status::reconcile(current, st) {
-                        if let Some(lp) = layout.panes.get_mut(&pid) {
-                            lp.status = want;
-                            dirty = true;
-                        }
-                    }
-                }
-            }
-        }
-
         // Session persistence tick (dev-gated). Two steps, both cheap:
         //
-        // 1. Capture resume ids: the daemon snapshot already maps pane
-        //    titles to jcode sessions for status reconciliation; the same
-        //    match yields the session id `--resume` needs. Sticky on
-        //    purpose — a stale poll keeps the last known id, because an id
-        //    that *was* right is a better resurrection than none.
-        // 2. Snapshot + save when changed: serialize the tiny state and
-        //    write only when the bytes moved, so an idle session costs one
-        //    string compare per tick and zero I/O.
+        // Snapshot + save when changed: serialize the tiny state and write
+        // only when the bytes moved, so an idle session costs one string
+        // compare per tick and zero I/O. Resume ids are only those carried
+        // in from a restored session; nothing captures new ones.
         if session_path.is_some() && session_save_check.elapsed() >= crate::session::SAVE_POLL {
             session_save_check = Instant::now();
-            if let Ok(slot) = harness_slot.lock() {
-                if !slot.clients.is_empty() {
-                    for (pid, p) in panes.iter() {
-                        if !agent_panes.contains(pid) {
-                            continue;
-                        }
-                        if let Some(cs) =
-                            crate::harness_status::status_for_title(p.grid.title(), &slot)
-                        {
-                            if !cs.session_id.trim().is_empty() {
-                                session_resume_ids.insert(*pid, cs.session_id.clone());
-                            }
-                        }
-                    }
-                }
-            }
             session_resume_ids.retain(|pid, _| layout.panes.contains_key(pid));
             let snap = snapshot_session(
                 &layout,
@@ -1858,9 +1698,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                                 if let Some(pid) = focused_pane(&layout) {
                                                     agent_panes.insert(pid);
                                                     agent_cmds.insert(pid, cmd);
-                                                    if let Some(lp) = layout.panes.get_mut(&pid) {
-                                                        lp.status = PaneStatus::Running;
-                                                    }
                                                 }
                                                 pending_focused_cwd = focused_cwd;
                                                 needs_sync = true;

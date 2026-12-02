@@ -1085,7 +1085,6 @@ pub(crate) mod tests {
             }
             .pty_size(38, 10),
             alive: true,
-            last_output: std::time::Instant::now(),
             graphics_stream: Default::default(),
             graphics: Default::default(),
             legacy_images: Default::default(),
@@ -1192,7 +1191,6 @@ pub(crate) mod tests {
             }
             .pty_size(gc, gr),
             alive: true,
-            last_output: std::time::Instant::now(),
             graphics_stream: Default::default(),
             graphics: Default::default(),
             legacy_images: Default::default(),
@@ -1293,7 +1291,6 @@ pub(crate) mod tests {
             }
             .pty_size(40, 12),
             alive: true,
-            last_output: std::time::Instant::now(),
             graphics_stream: Default::default(),
             graphics: Default::default(),
             legacy_images: Default::default(),

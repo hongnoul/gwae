@@ -28,7 +28,7 @@ mod state;
 
 pub use config::Plan;
 pub use config::{plan, set_scalar_text, toml_string_pub};
-pub use detect::{command_available, detect, which, Found};
+pub use detect::{command_available, detect, Found};
 pub(crate) use picker::{parse_choice, render, Choice};
 pub use run::run;
 pub use state::{

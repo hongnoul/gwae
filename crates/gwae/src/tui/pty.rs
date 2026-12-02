@@ -131,8 +131,6 @@ pub struct PtyPane {
     /// font changes that do not alter character rows or columns.
     pub pty_size: PtySize,
     pub alive: bool,
-    /// When the pane last emitted any output (activity heuristic).
-    pub last_output: Instant,
     pub graphics_stream: crate::graphics_stream::Stream,
     pub graphics: crate::graphics::Graphics,
     pub legacy_images: crate::graphics_host::Legacy,
@@ -466,7 +464,6 @@ pub(crate) fn spawn_pane(
         grid: Vt100Grid::new(GridSize { cols: gw, rows: gh }),
         pty_size: size,
         alive: true,
-        last_output: Instant::now(),
         graphics_stream: Default::default(),
         graphics: Default::default(),
         legacy_images: Default::default(),
@@ -557,7 +554,6 @@ pub(crate) fn adopt_pane(
             pixel_height: 0,
         },
         alive: true,
-        last_output: Instant::now(),
         graphics_stream: Default::default(),
         graphics: Default::default(),
         legacy_images: Default::default(),
@@ -959,7 +955,6 @@ mod tests {
                 grid: Vt100Grid::new(GridSize { cols: 80, rows: 24 }),
                 pty_size: size,
                 alive: true,
-                last_output: Instant::now(),
                 graphics_stream: Default::default(),
                 graphics: Default::default(),
                 legacy_images: Default::default(),
@@ -1036,7 +1031,6 @@ mod tests {
                 }),
                 pty_size: size,
                 alive: true,
-                last_output: Instant::now(),
                 graphics_stream: Default::default(),
                 graphics: Default::default(),
                 legacy_images: Default::default(),
@@ -1119,7 +1113,6 @@ mod tests {
         use gwae_term::{Size as GridSize, TermGrid, Vt100Grid};
         use std::io::Write;
         use std::sync::{Arc, Mutex};
-        use std::time::Instant;
 
         #[derive(Clone, Default)]
         struct Replies(Arc<Mutex<Vec<u8>>>);
@@ -1157,7 +1150,6 @@ mod tests {
                     }
                     .pty_size(20, 10),
                     alive: true,
-                    last_output: Instant::now(),
                     graphics_stream: Default::default(),
                     graphics: Default::default(),
                     legacy_images: Default::default(),

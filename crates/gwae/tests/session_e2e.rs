@@ -57,8 +57,7 @@ impl Session {
         cmd.env("TERM", "xterm-256color");
         cmd.env("SHELL", "/bin/sh");
         cmd.env("GWAE_SESSION_RESTORE", "1");
-        // No jcode daemon poll, no native modifier poll: headless CI.
-        cmd.env("GWAE_NO_HARNESS_STATUS", "1");
+        // No native modifier poll: headless CI.
         cmd.env("GWAE_NO_NATIVE_MODIFIERS", "1");
         cmd.cwd(cwd);
         for a in args {
