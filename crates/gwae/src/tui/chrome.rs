@@ -360,10 +360,19 @@ pub(crate) fn paint_center_minimap(
         };
         let (fg, bgc) = tile_colors(bgc, pal);
         let gy = plan.row_y[tile.y as usize] as usize;
+        let rightmost = tile.focus_col
+            && layout
+                .focused_row()
+                .is_some_and(|r| tile.column + 1 == r.columns.len());
         for dy in 0..TILE_H as usize {
             for dx in 0..tile.w as usize {
                 let x = map_ox + tile.x as usize + dx;
-                put(out, x as u16, (gy + dy) as u16, ' ', fg, bgc, tile.focus_col);
+                let ch = if rightmost && dx == tile.w as usize / 2 && dy == TILE_H as usize / 2 {
+                    '+'
+                } else {
+                    ' '
+                };
+                put(out, x as u16, (gy + dy) as u16, ch, fg, bgc, tile.focus_col);
             }
         }
     }
@@ -639,7 +648,7 @@ mod tests {
         );
         for c in &out {
             if [pal.accent, pal.overlay].contains(&c.style.bg) {
-                assert_eq!(c.ch, ' ', "tiles carry no glyph");
+                assert!(c.ch == ' ' || c.ch == '+', "tiles carry only the plus glyph");
             }
         }
         let single = Layout::new(1);
@@ -653,7 +662,11 @@ mod tests {
             (TILE_W * TILE_H) as usize,
             "one pane still paints its full tile"
         );
-        assert!(tile.iter().all(|c| c.ch == ' '), "the lone tile is blank");
+        assert_eq!(
+            tile.iter().filter(|c| c.ch == '+').count(),
+            1,
+            "the lone tile is rightmost and carries the plus"
+        );
     }
 
     #[test]
@@ -1280,6 +1293,16 @@ mod tests {
             layout.add_column(row, Width::Preset(Preset::Quarter), vec![p]);
         }
         (layout, ids)
+    }
+
+    #[test]
+    fn rightmost_focus_shows_plus_in_focused_tile() {
+        let (mut layout, _) = dashboard_layout(2);
+        layout.focus.column = 1;
+        let out = paint_dashboard(&layout, &HudFacts::default(), 100, 24);
+        let plus: Vec<_> = out.iter().filter(|c| c.ch == '+').collect();
+        assert_eq!(plus.len(), 1);
+        assert!(plus[0].style.bold);
     }
 
     #[test]
