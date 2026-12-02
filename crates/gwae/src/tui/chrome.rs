@@ -143,8 +143,8 @@ pub(crate) fn tile_colors(bg: CColor, pal: &Palette) -> (CColor, CColor) {
     }
 }
 
-pub(crate) const TILE_H: u16 = 3;
-pub(crate) const TILE_W: u16 = TILE_H * 2 + 1;
+pub(crate) const TILE_H: u16 = 1;
+pub(crate) const TILE_W: u16 = 2;
 
 pub(crate) struct HudPlan {
     pub(crate) rect: Rect,
