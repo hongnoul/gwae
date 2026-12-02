@@ -829,6 +829,14 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                             dirty = true;
                             continue;
                         }
+                        let down_is_noop = layout.row_is_empty(layout.focus.row)
+                            && layout.rows.last().map(|r| r.id) == Some(layout.focus.row)
+                            && (matches!(ke.code, KeyCode::Char('\u{2206}'))
+                                || (ke.modifiers.contains(KeyModifiers::ALT)
+                                    && matches!(ke.code, KeyCode::Char('j'))));
+                        if pick_auto && down_is_noop {
+                            continue;
+                        }
                         if pick_auto
                             && dir_pick.is_some()
                             && (matches!(

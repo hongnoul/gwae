@@ -202,3 +202,21 @@ fn escape_dismisses_the_strip_picker_and_option_k_leaves_the_strip() {
         "re-entering the strip opens the picker again, got {shown:#?}"
     );
 }
+
+#[test]
+fn option_j_on_the_last_empty_strip_keeps_the_picker() {
+    let mut s = Session::start("");
+    std::thread::sleep(Duration::from_millis(800));
+    let _ = s.drain();
+    s.send(b"\x1bj");
+    std::thread::sleep(Duration::from_millis(400));
+    let _ = s.drain();
+    s.send(b"\x1bj");
+    std::thread::sleep(Duration::from_millis(400));
+    let _ = s.drain();
+    let shown = screen(&s);
+    assert!(
+        shown.iter().any(|r| r.contains("spawn dir")),
+        "option j past the empty strip is ignored, got {shown:#?}"
+    );
+}
