@@ -165,7 +165,7 @@ fn an_empty_strip_opens_the_lucky_dir_picker_and_escape_dismisses_it() {
     std::thread::sleep(Duration::from_millis(300));
     let _ = s.drain();
     assert!(
-        screen(&s).iter().any(|r| r.contains("/\u{258f}")),
+        screen(&s).iter().any(|r| r.contains(" \u{258f}")),
         "slash starts typing, got {:#?}",
         screen(&s)
     );

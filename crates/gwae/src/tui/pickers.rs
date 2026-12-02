@@ -164,11 +164,11 @@ pub(crate) fn draw_dir_picker(
 ) {
     let shown = pick.shown();
     let title = if pick.searching {
-        format!(" /{}\u{258f} ", pick.query)
+        format!(" {}\u{258f} ", pick.query)
     } else if pick.query.is_empty() {
         " / to search ".to_string()
     } else {
-        format!(" /{} ", pick.query)
+        format!(" {} ", pick.query)
     };
     let bw = (cols as usize / 4)
         .max(20)
