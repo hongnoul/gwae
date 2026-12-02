@@ -131,10 +131,6 @@ struct ThemeTable {
     accent: Option<Color>,
     text: Option<Color>,
     label: Option<Color>,
-    /// Retired: the `Done` status was removed (success at a prompt is
-    /// `idle`). Accepted and dropped so old configs keep loading.
-    #[allow(dead_code)]
-    done: Option<de::IgnoredAny>,
 }
 
 impl<'de> Deserialize<'de> for ThemeConfig {
@@ -269,20 +265,6 @@ mod tests {
     }
 
     #[test]
-    fn retired_done_key_is_silently_ignored() {
-        // The `Done` status was removed (success at a prompt is `idle`),
-        // but a config that still tints it must keep loading rather than
-        // failing the whole file at startup.
-        #[derive(Deserialize)]
-        struct W {
-            theme: ThemeConfig,
-        }
-        let w: W = toml::from_str("[theme]\ndone = \"#00ff00\"\nlabel = 11\n").unwrap();
-        let p = w.theme.resolve();
-        assert_eq!(p.label, CColor::Idx(11), "live keys still apply");
-    }
-
-    #[test]
     fn unknown_theme_key_is_a_parse_error() {
         let r = toml::from_str::<ThemeConfig>("[theme]\nacccent = \"#ff0000\"\n");
         assert!(r.is_err(), "typos must fail loudly, not paint silently");
@@ -297,7 +279,7 @@ mod tests {
         struct W {
             theme: ThemeConfig,
         }
-        for key in ["running", "idle", "failed"] {
+        for key in ["running", "idle", "failed", "done"] {
             let src = format!("[theme]\n{key} = \"#ffffff\"\n");
             assert!(toml::from_str::<W>(&src).is_err(), "{key} must be rejected");
         }
