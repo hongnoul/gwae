@@ -1309,14 +1309,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                         None
                     }
                 },
-                cwd: focused_pane_cwd(&layout, &panes, true, hatchery_owner).map(|p| {
-                    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-                    match home.as_deref().and_then(|h| p.strip_prefix(h).ok()) {
-                        Some(rest) if rest.as_os_str().is_empty() => "~".to_string(),
-                        Some(rest) => format!("~/{}", rest.display()),
-                        None => p.display().to_string(),
-                    }
-                }),
             }
         } else {
             HudFacts::default()
