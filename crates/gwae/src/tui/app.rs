@@ -136,6 +136,7 @@ fn launch_strip(
     cfg: &Config,
     spawn_dir: Option<&std::path::Path>,
     line: String,
+    width: gwae_layout::Width,
     typeahead: &mut HashMap<PaneId, crate::control::SpawnSpec>,
     explorers: &mut HashMap<PaneId, StripRunner>,
 ) {
@@ -154,7 +155,7 @@ fn launch_strip(
         .row_mut(row)
         .and_then(|r| r.columns.iter_mut().find(|c| c.panes.contains(&pid)))
     {
-        c.width = cfg.empty_strip.width;
+        c.width = width;
     }
     let _ = layout.apply(Action::FocusPane(pid), v, FollowScroll::default());
     let ex = StripRunner::new(pid, row);
@@ -1025,6 +1026,7 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                             &cfg,
                                             spawn_dir.as_deref(),
                                             line,
+                                            cfg.default_column_width,
                                             &mut typeahead,
                                             &mut explorers,
                                         );
@@ -1394,6 +1396,7 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                     &cfg,
                     spawn_dir.as_deref(),
                     line,
+                    cfg.empty_strip.width,
                     &mut typeahead,
                     &mut explorers,
                 );

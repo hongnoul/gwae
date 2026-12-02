@@ -172,6 +172,13 @@ fn option_d_runs_the_command_in_the_current_strip_and_spawns_there() {
     std::thread::sleep(Duration::from_millis(800));
     let _ = s.drain();
     s.send(b"\x1bd");
+    std::thread::sleep(Duration::from_millis(400));
+    let _ = s.drain();
+    let top = screen(&s)[0].trim_end().to_string();
+    assert!(
+        top.contains('┬') && top.chars().count() < 100,
+        "option d opens the explorer as a default-width column beside focus, got {top:?}"
+    );
     assert!(
         wait_for(&mut s, "/chosen"),
         "option d picks and spawns the agent in the chosen dir, got {:#?}",

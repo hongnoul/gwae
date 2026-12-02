@@ -6,9 +6,9 @@
 # command: any program. It gets GWAE_CWD_FILE and GWAE_CHOOSER_FILE, and
 #          whatever path it writes to either (chooser wins) is the pick.
 #          Unset runs yazi when it is installed, "none" leaves the strip empty.
-#          ⌥d runs the same command beside the focused pane.
+#          ⌥d runs the same command beside the focused pane at default_column_width.
 # cwd:     where it starts, "~" by default. "spawn" uses the current spawn dir.
-# width:   column width while it runs ("full", "half", 80, ...).
+# width:   empty-strip column width while it runs ("full", "half", 80, ...).
 # then:    "agent", "shell", "none", or any command line. It runs in the
 #          picked directory with GWAE_PICKED and GWAE_PICKED_DIR set.
 
