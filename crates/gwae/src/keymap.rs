@@ -612,10 +612,6 @@ impl Keymap {
         KeySpec::from_event(ev)
     }
 
-    pub fn is_glyph(&self, c: char) -> bool {
-        self.glyphs.contains_key(&c)
-    }
-
     pub fn lookup(&self, ev: &KeyEvent) -> Option<Command> {
         self.binds.get(&self.normalize(ev)?).copied()
     }
