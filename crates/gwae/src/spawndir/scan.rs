@@ -9,16 +9,34 @@ fn descendable(name: &str) -> bool {
     !name.starts_with('.') && !SKIP_DIRS.iter().any(|s| s.eq_ignore_ascii_case(name))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Found {
+    pub path: PathBuf,
+    pub project: bool,
+}
+
 pub fn scan(roots: &[PathBuf], max_depth: usize, budget: usize) -> Vec<PathBuf> {
-    walk(roots, max_depth, budget, true)
+    discover(roots, max_depth, budget, None)
+        .into_iter()
+        .filter(|f| f.project)
+        .map(|f| f.path)
+        .collect()
 }
 
 pub(super) fn scan_directories(roots: &[PathBuf], max_depth: usize, budget: usize) -> Vec<PathBuf> {
-    walk(roots, max_depth, budget, false)
+    discover(roots, max_depth, budget, None)
+        .into_iter()
+        .map(|f| f.path)
+        .collect()
 }
 
-fn walk(roots: &[PathBuf], max_depth: usize, budget: usize, projects_only: bool) -> Vec<PathBuf> {
-    let mut found: Vec<PathBuf> = Vec::new();
+pub(super) fn discover(
+    roots: &[PathBuf],
+    max_depth: usize,
+    budget: usize,
+    deadline: Option<std::time::Instant>,
+) -> Vec<Found> {
+    let mut found: Vec<Found> = Vec::new();
     let mut queue: std::collections::VecDeque<(PathBuf, usize)> = roots
         .iter()
         .filter(|r| r.is_dir())
@@ -30,39 +48,47 @@ fn walk(roots: &[PathBuf], max_depth: usize, budget: usize, projects_only: bool)
         if scanned >= budget {
             break;
         }
+        if scanned % 64 == 0 && deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+            break;
+        }
         let key = dir.canonicalize().unwrap_or_else(|_| dir.clone());
         if !seen.insert(key) {
             continue;
         }
         scanned += 1;
-        if !projects_only || is_project(&dir) {
-            found.push(dir.clone());
-            if projects_only {
-                continue;
-            }
-        }
         if depth >= max_depth {
+            found.push(Found {
+                project: is_project(&dir),
+                path: dir,
+            });
             continue;
         }
         let Ok(entries) = std::fs::read_dir(&dir) else {
+            found.push(Found {
+                project: false,
+                path: dir,
+            });
             continue;
         };
-        let mut kids: Vec<PathBuf> = entries
-            .flatten()
-            .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
-            .map(|e| e.path())
-            .filter(|p| {
-                p.file_name()
-                    .map(|n| descendable(&n.to_string_lossy()))
-                    .unwrap_or(false)
-            })
-            .collect();
+        let mut project = false;
+        let mut kids: Vec<PathBuf> = Vec::new();
+        for e in entries.flatten() {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            if PROJECT_MARKERS.iter().any(|m| *m == name) {
+                project = true;
+            }
+            if e.file_type().map(|t| t.is_dir()).unwrap_or(false) && descendable(&name) {
+                kids.push(e.path());
+            }
+        }
         kids.sort();
         for k in kids {
             queue.push_back((k, depth + 1));
         }
+        found.push(Found { path: dir, project });
     }
-    found.sort();
+    found.sort_by(|a, b| a.path.cmp(&b.path));
     found
 }
 
@@ -138,14 +164,15 @@ mod tests {
     }
 
     #[test]
-    fn the_scan_stops_at_a_project_and_skips_dependency_trees() {
+    fn the_scan_finds_repos_inside_repos_and_skips_dependency_trees() {
         let root = tree(
             "nested",
             &["app/.git", "app/node_modules/dep/.git", "app/sub/.git"],
         );
         let got = scan(std::slice::from_ref(&root), 4, 1000);
-        assert_eq!(got.len(), 1, "only the outer repo: {got:?}");
+        assert_eq!(got.len(), 2, "outer and nested repo: {got:?}");
         assert!(got[0].ends_with("app"));
+        assert!(got[1].ends_with("app/sub"));
         let _ = std::fs::remove_dir_all(&root);
     }
 

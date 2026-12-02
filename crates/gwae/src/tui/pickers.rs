@@ -72,6 +72,7 @@ pub(crate) fn draw_dir_picker(
         .max()
         .unwrap_or(0);
     let bw = (widest.max(title.chars().count()) + 2)
+        .max((cols as usize * 3 / 5).max(60))
         .min((cols as usize).saturating_sub(2));
     let bh = rows_shown + 3;
     if bw < 6 || (rows as usize) < bh + 2 {
