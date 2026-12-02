@@ -90,7 +90,6 @@ pub enum PaneProc {
 }
 
 impl PaneProc {
-    #[allow(dead_code)]
     pub fn process_id(&self) -> Option<u32> {
         match self {
             PaneProc::Owned(c) => c.process_id(),

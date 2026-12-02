@@ -1,8 +1,5 @@
 //! Chrome: HUD facts, center minimap dashboard, toasts, edge ticks (verbatim move from `tui/mod.rs`).
 
-use std::collections::HashMap;
-use std::time::Duration;
-
 use gwae_layout::{Layout, PaneId};
 use gwae_term::{CColor, Cell};
 
@@ -57,20 +54,13 @@ pub(crate) fn draw_art(out: &mut [Cell], cols: u16, rect: Rect, lines: &[String]
 }
 
 /// Everything the ⌥-hold overlay knows that the layout alone cannot tell it:
-/// what each pane *is* (its OSC 0/2 title) and how long it has been silent.
+/// the dev session badge and autobuild state.
 ///
 /// It is a plain data bag built at the call site from the live PTY panes so
 /// the drawing code stays a pure function of the frame's facts, and so every
 /// decoration can be tested without spawning a pty.
 #[derive(Default)]
-#[allow(dead_code)]
 pub(crate) struct HudFacts {
-    /// Short label per pane, already reduced from the raw window title.
-    #[allow(dead_code)]
-    pub(crate) titles: HashMap<PaneId, String>,
-    /// How long each pane has been silent (used to age attention tiles).
-    #[allow(dead_code)]
-    pub(crate) quiet: HashMap<PaneId, Duration>,
     /// Whether this is a dev session (`GWAE_DEV_RELOAD=1`): stamps DEV onto
     /// the bottom HUD frame row. Stable sessions render a plain frame.
     pub(crate) dev: bool,
@@ -171,44 +161,6 @@ pub(crate) fn stamp_held_note(
         c.combining = gwae_term::NO_COMBINING;
         c.style.fg = Palette::muted(pal.text);
         c.style.bold = false;
-    }
-}
-
-/// Reduce a window title to something that fits on a minimap tile.
-///
-/// Shell titles are conventionally `user@host: ~/some/dir`, which is almost
-/// entirely chrome at tile widths; agent harnesses set something short and
-/// meaningful already. So: drop everything before the last `": "`, then keep
-/// the final path segment, and strip control characters that a program could
-/// have smuggled into the title.
-#[allow(dead_code)]
-pub(crate) fn short_title(raw: &str) -> String {
-    let raw = raw.trim();
-    let after_colon = raw.rsplit_once(": ").map(|(_, r)| r).unwrap_or(raw).trim();
-    let base = match after_colon.rsplit_once('/') {
-        // A trailing slash leaves an empty segment: keep the whole path
-        // rather than showing nothing at all.
-        Some((_, last)) if !last.is_empty() => last,
-        _ => after_colon,
-    };
-    base.chars()
-        .filter(|c| !c.is_control())
-        .collect::<String>()
-        .trim()
-        .to_string()
-}
-
-/// Compact age for a silent pane: seconds under a minute, then minutes, then
-/// hours. Two or three cells, so it fits beside a status glyph on a tile.
-#[allow(dead_code)]
-pub(crate) fn age_label(d: Duration) -> String {
-    let s = d.as_secs();
-    if s < 60 {
-        format!("{s}s")
-    } else if s < 3600 {
-        format!("{}m", s / 60)
-    } else {
-        format!("{}h", (s / 3600).min(99))
     }
 }
 
@@ -968,34 +920,6 @@ mod tests {
             Some(pid),
             "lone tile click focuses the pane"
         );
-    }
-
-    #[test]
-    fn short_title_keeps_the_part_that_identifies_the_pane() {
-        // The shell's `user@host: ~/dir` convention is nearly all chrome.
-        assert_eq!(short_title("justin@mac: ~/git/gwae"), "gwae");
-        assert_eq!(short_title("jcode"), "jcode");
-        assert_eq!(short_title("  cargo test  "), "cargo test");
-        // A trailing slash must not leave an empty label.
-        assert_eq!(short_title("~/git/gwae/"), "~/git/gwae/");
-        // A title is attacker-controlled text; control characters never reach
-        // the frame buffer.
-        assert_eq!(short_title("ev\u{7}il\u{1b}"), "evil");
-        assert_eq!(short_title(""), "");
-    }
-
-    #[test]
-    fn age_label_is_two_or_three_cells_at_every_scale() {
-        assert_eq!(age_label(Duration::from_secs(7)), "7s");
-        assert_eq!(age_label(Duration::from_secs(59)), "59s");
-        assert_eq!(age_label(Duration::from_secs(60)), "1m");
-        assert_eq!(age_label(Duration::from_secs(4 * 60 + 30)), "4m");
-        assert_eq!(age_label(Duration::from_secs(3600)), "1h");
-        // Absurd ages clamp rather than widening the tile.
-        assert_eq!(age_label(Duration::from_secs(3600 * 500)), "99h");
-        for d in [1u64, 59, 60, 3599, 3600, 3600 * 500] {
-            assert!(age_label(Duration::from_secs(d)).chars().count() <= 3);
-        }
     }
 
     #[test]

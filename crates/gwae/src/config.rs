@@ -41,10 +41,6 @@ fn default_spawn_in_focused_cwd() -> bool {
     true
 }
 
-fn no_agents() -> Vec<String> {
-    Vec::new()
-}
-
 /// One entry of the `[[startup_pane]]` list: a launch-time column.
 ///
 /// `width` takes anything `default_column_width` takes (a preset name, a
@@ -100,12 +96,6 @@ pub struct Config {
     /// Set `false` to always use the spawn dir.
     #[serde(default = "default_spawn_in_focused_cwd")]
     pub spawn_in_focused_cwd: bool,
-    /// Retired: extra agent names once came from an `agents` list. They now
-    /// come from the picker itself: any typed command that resolves is
-    /// remembered in the state file. The key still parses so old configs load.
-    #[serde(rename = "agents", default = "no_agents", skip_serializing)]
-    #[allow(dead_code)]
-    pub agents_retired: Vec<String>,
     /// Number of equal-width panes on screen at first launch. Default: 1 (a
     /// single quarter-width pane; the skeleton's placeholder boxes show the
     /// rest of the container).
@@ -174,7 +164,6 @@ impl Default for Config {
             agent: String::new(),
             agent_dir: String::new(),
             spawn_in_focused_cwd: default_spawn_in_focused_cwd(),
-            agents_retired: Vec::new(),
             startup_panes: 1,
             startup_command: String::new(),
             startup_pane: Vec::new(),
@@ -421,7 +410,6 @@ pub struct Minimap {
 impl Minimap {
     /// How many bottom rows are reserved for chrome. No longer used: the
     /// bottom status row has been removed, so this always returns 0.
-    #[allow(dead_code)]
     pub fn chrome_rows(&self) -> u16 {
         0
     }
@@ -649,7 +637,7 @@ mod tests {
 
     #[test]
     fn retired_agents_key_is_ignored_not_fatal() {
-        // The `agents` list is gone (typed picks are remembered in state),
+        // The `agents` list is gone; unknown keys are ignored,
         // so old configs naming it must still load.
         let cfg = parse("agents = [\"zz\"]\nagent = \"claude\"\n");
         assert_eq!(cfg.agent, "claude");

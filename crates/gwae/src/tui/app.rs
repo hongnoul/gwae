@@ -125,8 +125,8 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
     let mut cfg = cfg;
     let mut pal = cfg.palette();
     let mut stdout = io::stdout();
-    // Boot instant for the handover clock freeze: the next image shifts
-    // its quiet timers by the gap so panes do not flap on reload.
+    // Boot instant, still written into the handover's retired
+    // `boot_ago_ms` field for compatibility.
     #[cfg_attr(not(unix), allow(unused_variables))]
     let boot = Instant::now();
     // Arm signal handlers + panic hook before the first pane exists, and hold
@@ -1649,8 +1649,7 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
         }
         let show_hud = hud_active;
         let show_center_minimap = effective_alt_held && !hud_active && cfg.minimap.show;
-        // Everything the overlay knows beyond the layout: what each pane is
-        // and how long it has been silent.
+        // Everything the overlay knows beyond the layout: dev and build state.
         // Built only when the panel is actually up, so a normal frame pays
         // nothing for it.
         let hud_facts = if show_center_minimap && !show_hud {
@@ -1692,7 +1691,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                         None
                     }
                 },
-                ..HudFacts::default()
             }
         } else {
             HudFacts::default()
