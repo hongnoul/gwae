@@ -1,6 +1,6 @@
 //! The open adapter setup system: one trait per machine concern.
 //!
-//! Every segment of first-run and ongoing setup (harness pick, appearance,
+//! Every segment of first-run and ongoing setup (appearance,
 //! latency, focus repair, per-terminal bindings, companions, updates) is a
 //! [`SetupStage`]: a probe of the machine, a pure plan, a doctor line, and a
 //! health check. The loop in this module only knows the trait, never the
@@ -98,7 +98,6 @@ pub trait SetupStage {
 pub fn stages() -> Vec<Box<dyn SetupStage>> {
     vec![
         Box::new(setup_stages::ConfigFileStage),
-        Box::new(setup_stages::HarnessStage),
         Box::new(setup_stages::UpdatesStage),
         Box::new(setup_stages::SpawnDirStage),
         Box::new(setup_stages::LatencyStage),
@@ -268,14 +267,7 @@ mod tests {
     fn registry_lists_every_shipped_stage_in_doctor_order() {
         assert_eq!(
             stage_ids(),
-            vec![
-                "config file",
-                "agent",
-                "updates",
-                "spawn dir",
-                "latency",
-                "focus",
-            ]
+            vec!["config file", "updates", "spawn dir", "latency", "focus",]
         );
     }
 

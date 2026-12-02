@@ -47,7 +47,7 @@ struct Session {
 
 impl Session {
     /// A session whose first pane is an agent pane (bare `gwae run`, past
-    /// onboarding, with `default_agent` pointing at `harness`), instead of
+    /// onboarding, with `agent` pointing at `harness`), instead of
     /// the plain `run sh` shell the other cases use. `harness` is an
     /// executable on PATH that the gateway execs as the pane's child.
     fn start_with_agent(harness: &str) -> (Session, std::path::PathBuf) {
@@ -89,7 +89,7 @@ impl Session {
         std::fs::write(
             dir.join("gwae/gwae.toml"),
             format!(
-                "onboarded = true\ndefault_column_width = \"full\"\ndefault_agent = \"{harness}\"\n[minimap]\nshow = false\n"
+                "onboarded = true\ndefault_column_width = \"full\"\nagent = \"{harness}\"\n[minimap]\nshow = false\n"
             ),
         )
         .expect("write config");

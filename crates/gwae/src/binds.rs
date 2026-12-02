@@ -60,8 +60,6 @@ pub enum Effect {
     Act(Action),
     /// Open the spawn-directory picker.
     DirPick,
-    /// Open the harness picker, ignoring the fast paths.
-    ForcePick,
     /// Toggle the cheat-sheet HUD.
     ToggleHud,
     /// Quit gwae.
@@ -199,13 +197,6 @@ pub const BINDS: &[Bind] = &[
         group: Group::Panes,
         desc: "new agent",
         effect: Effect::Act(Action::SpawnAgent),
-    },
-    Bind {
-        trigger: Trigger::ShiftChord(';'),
-        glyph: Some('\u{da}'),
-        group: Group::Panes,
-        desc: "pick agent",
-        effect: Effect::ForcePick,
     },
     Bind {
         trigger: Trigger::Chord('b'),

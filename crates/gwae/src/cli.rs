@@ -40,14 +40,10 @@ pub enum Command {
         /// Optional command to launch in the first pane instead of $SHELL.
         command: Option<String>,
     },
-    /// The agent gateway that `⌥+;` runs: resolve `default_agent`, offer the
-    /// harnesses found on PATH when it is unset or missing, save the choice,
-    /// and exec it. Not usually run by hand.
-    Agent {
-        /// Print what would happen and exit, without prompting or exec'ing.
-        #[arg(long)]
-        print: bool,
-    },
+    /// Ask for the command `⌥+;` types into new panes, save it as `agent`
+    /// in the config, and run it now. `⌥+;` runs this when `agent` is
+    /// empty; run it by hand in any pane to change the command later.
+    Agent,
     /// Guided first-run setup (alias for `setup`).
     /// Safe to re-run.
     Init {

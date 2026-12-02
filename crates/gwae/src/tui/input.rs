@@ -124,11 +124,6 @@ pub(crate) enum Cmd {
     /// Open the spawn-directory picker (`⌥+d`): choose the directory new
     /// panes start in, for this session or written back to the config.
     DirPick,
-    /// Open the harness picker and ignore the fast paths (`⌥+⇧+;`): an
-    /// override, a remembered pick, or a lone install never spawns directly.
-    /// The pick lands in the state file like any other, so the next `⌥+;`
-    /// follows it. Resolved in the main loop, like `DirPick`.
-    ForcePick,
     /// Toggle the centered cheat-sheet HUD (`⌥+/`), the same overlay shown
     /// once at startup. Any other key still dismisses it.
     ToggleHud,
@@ -295,8 +290,6 @@ pub(crate) fn handle_key(ev: &KeyEvent) -> Option<Cmd> {
             Char('\u{d2}') => return Some(Cmd::Act(Action::MovePaneRight)), // Ò (Option+Shift+l)
             // ¿ (Option+Shift+/), i.e. Option+? — same toggle as Option+/.
             Char('\u{bf}') => return Some(Cmd::ToggleHud),
-            // Ú (Option+Shift+;) always opens the harness picker.
-            Char('\u{da}') => return Some(Cmd::ForcePick),
             _ => {}
         }
     }
@@ -384,16 +377,9 @@ pub(crate) fn handle_key(ev: &KeyEvent) -> Option<Cmd> {
             return Some(Cmd::Input(key_bytes(&ev)));
         }
         let act = match c {
-            // Some terminals deliver ⌥+Shift+; as a bare ':' with no shift
-            // bit; the shifted codepoint itself is the signal. A forced pick
-            // is a picker command, not a layout verb.
-            ';' | ':' => {
-                return Some(if shift || matches!(ev.code, Char(':')) {
-                    Cmd::ForcePick
-                } else {
-                    Cmd::Act(Action::SpawnAgent)
-                });
-            }
+            // ⌥+⇧+; (some terminals send a bare ':' for it) is unbound and
+            // reaches the pane like any other unbound chord.
+            ';' if !shift => return Some(Cmd::Act(Action::SpawnAgent)),
             // ⌥+b splits *below*. It used to be ⌥+s, which collided with
             // jcode's typing-scroll-lock toggle: gwae ate the chord and the
             // agent pane never saw it. `b` is free on both sides.
@@ -593,16 +579,15 @@ mod tests {
     }
 
     #[test]
-    fn handle_key_option_shift_semicolon_force_picks() {
-        // macOS glyph fallback: Option+Shift+; is Ú.
-        let ev = KeyEvent::new(KeyCode::Char('\u{da}'), KeyModifiers::NONE);
-        assert_eq!(handle_key(&ev), Some(Cmd::ForcePick));
-        // Option-as-Meta: ESC+':' arrives as Alt+':' (shifted codepoint, and
-        // some terminals also set the Shift bit).
-        let ev = KeyEvent::new(KeyCode::Char(':'), KeyModifiers::ALT);
-        assert_eq!(handle_key(&ev), Some(Cmd::ForcePick));
-        let ev = KeyEvent::new(KeyCode::Char(';'), KeyModifiers::ALT | KeyModifiers::SHIFT);
-        assert_eq!(handle_key(&ev), Some(Cmd::ForcePick));
+    fn option_shift_semicolon_reaches_the_pane() {
+        // The force-picker chord is gone: every encoding is pane input.
+        for ev in [
+            KeyEvent::new(KeyCode::Char('\u{da}'), KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::Char(':'), KeyModifiers::ALT),
+            KeyEvent::new(KeyCode::Char(';'), KeyModifiers::ALT | KeyModifiers::SHIFT),
+        ] {
+            assert_eq!(handle_key(&ev), Some(Cmd::Input(key_bytes(&ev))), "{ev:?}");
+        }
     }
 
     #[test]
@@ -1082,7 +1067,6 @@ mod tests {
             Some(match e {
                 Effect::Act(a) => Cmd::Act(a),
                 Effect::DirPick => Cmd::DirPick,
-                Effect::ForcePick => Cmd::ForcePick,
                 Effect::ToggleHud => Cmd::ToggleHud,
                 Effect::Quit => Cmd::Quit,
                 Effect::ScrollBack(n) => Cmd::ScrollBack(n),

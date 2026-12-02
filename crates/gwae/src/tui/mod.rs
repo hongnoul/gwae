@@ -34,10 +34,7 @@ pub(crate) use chrome::BuildPill;
 pub(crate) use chrome::{
     draw_center_hud, hud_pane_at, paint_center_minimap, plan_center_minimap, HudFacts, HudPlan,
 };
-pub(crate) use pickers::{
-    draw_dir_picker, draw_harness_picker, draw_quit_confirm, DirPicker, HarnessChoice,
-    HarnessPicker,
-};
+pub(crate) use pickers::{draw_dir_picker, draw_quit_confirm, DirPicker};
 #[cfg(test)]
 #[cfg(unix)]
 pub(crate) use render::render_frame;

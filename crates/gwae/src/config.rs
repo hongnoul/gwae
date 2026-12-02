@@ -77,13 +77,11 @@ pub enum ImagePane {
 pub struct Config {
     /// Default width of a newly created column (default: Half).
     pub default_column_width: Width,
-    /// Explicit harness override for `⌥+;` (spawn-agent). Empty (the default)
-    /// means "remember the pick": the first press offers what is installed and
-    /// remembers the choice in the state file, so later presses go straight
-    /// there. `⌥+⇧+;` always opens the picker instead and ignores this.
-    /// Set this only to pin a harness in dotfiles or scripts; a value
-    /// that is not installed falls back to the picker rather than a dead pane.
-    pub default_agent: String,
+    /// What `⌥+;` types into its new shell pane, verbatim, followed by Enter.
+    /// Empty (the default) types `gwae agent` instead, which asks for this
+    /// value once and saves it here. The retired `default_agent` key is
+    /// ignored.
+    pub agent: String,
     /// The directory new panes (agent and shell) start in. Empty (the
     /// default) inherits gwae's own working directory, which is whatever
     /// your terminal opened at. `~` and `$VAR` expand, so
@@ -176,7 +174,7 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             default_column_width: Width::DEFAULT,
-            default_agent: String::new(),
+            agent: String::new(),
             agent_dir: String::new(),
             spawn_in_focused_cwd: default_spawn_in_focused_cwd(),
             agents_retired: Vec::new(),
@@ -216,11 +214,9 @@ impl Config {
     ///
     /// Live reload only re-reads the file; it does not re-run startup. So
     /// settings that were *consumed once* at launch are deliberately kept:
-    /// `startup_panes` (the panes already exist). `default_agent` is adopted,
-    /// not kept: the `⌥+;` overlay and the fast paths read it on every press,
-    /// so an edited override applies to the next agent pane regardless (the
-    /// gateway bootstrap reads the file itself in the new pane, so it follows
-    /// too). Everything that is read afresh
+    /// `startup_panes` (the panes already exist). `agent` is adopted,
+    /// not kept: `⌥+;` reads it on every press, so a save from `gwae agent`
+    /// applies to the next agent pane. Everything that is read afresh
     /// every frame - minimap, scroll behavior - is adopted.
     pub fn adopt_appearance(&mut self, new: Config) {
         let Config {
@@ -658,8 +654,15 @@ mod tests {
     fn retired_agents_key_is_ignored_not_fatal() {
         // The `agents` list is gone (typed picks are remembered in state),
         // so old configs naming it must still load.
-        let cfg = parse("agents = [\"zz\"]\ndefault_agent = \"claude\"\n");
-        assert_eq!(cfg.default_agent, "claude");
+        let cfg = parse("agents = [\"zz\"]\nagent = \"claude\"\n");
+        assert_eq!(cfg.agent, "claude");
+    }
+
+    #[test]
+    fn retired_default_agent_key_loads_and_is_ignored() {
+        let cfg = parse("default_agent = \"claude\"\nstartup_panes = 2\n");
+        assert_eq!(cfg.agent, "");
+        assert_eq!(cfg.startup_panes, 2);
     }
 
     #[test]
@@ -674,14 +677,14 @@ mod tests {
 
     #[test]
     fn live_reload_adopts_the_override_but_keeps_session_state() {
-        // `default_agent` is read on every ⌥+; press, so an edit applies to
+        // `agent` is read on every ⌥+; press, so an edit applies to
         // the next spawn. `startup_panes` was consumed at launch and
         // `agent_dir` may hold a live ⌥+d pick: both survive the reload.
         let mut live = parse("startup_panes = 3\nagent_dir = \"~/live\"\n");
         live.adopt_appearance(parse(
-            "default_agent = \"claude\"\nstartup_panes = 9\nagent_dir = \"~/file\"\n",
+            "agent = \"claude\"\nstartup_panes = 9\nagent_dir = \"~/file\"\n",
         ));
-        assert_eq!(live.default_agent, "claude");
+        assert_eq!(live.agent, "claude");
         assert_eq!(live.startup_panes, 3);
         assert_eq!(live.agent_dir, "~/live");
     }

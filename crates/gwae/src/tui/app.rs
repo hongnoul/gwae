@@ -41,77 +41,14 @@ fn expand_cmd_tildes(cmd: &str) -> String {
         .join(" ")
 }
 
-/// Notice line for the `⌥+⇧+;` force-pick overlay, which always opens the
-/// picker instead of taking the fast path.
-///
-/// Mirrors the [`crate::agent::plan`] arms so the overlay says the same thing
-/// the `⌥+;` overlay would: a missing override is named, a resolvable
-/// override is called out (it still wins for `⌥+;`, so a pick here only
-/// steers this pane), and otherwise a stale memory is named. `None`
-/// when there is nothing to explain, which is the common bypass case of a
-/// healthy remembered pick.
-fn force_pick_notice(want: &str, last: &str, ordered: &[crate::agent::Found]) -> Option<String> {
-    let want = want.trim();
-    let last = last.trim();
-    if ordered.is_empty() {
-        return Some("No agent harness found — type a command or take a shell".to_string());
-    }
-    if !want.is_empty() && !crate::agent::command_available(want) {
-        return Some(format!("`{want}` is not installed"));
-    }
-    // A live override outranks memory in `plan`, so it is named first: with
-    // both set, `⌥+;` spawns the override, not the stale pick.
-    if !want.is_empty() && crate::agent::command_available(want) {
-        return Some(format!("default_agent `{want}` still wins for ⌥+;"));
-    }
-    if !last.is_empty() && !ordered.iter().any(|f| f.cmd == last) {
-        return Some(format!("remembered `{last}` is gone; pick another"));
-    }
-    None
-}
-
-/// Spawn the harness chosen in the `⌥+;` overlay: apply the spawn-agent verb,
-/// mark the new pane as an agent pane running this exact command, remember
-/// the pick in the state file.
-#[allow(clippy::too_many_arguments)]
-fn spawn_picked_harness(
-    cmd: &str,
-    known: bool,
-    layout: &mut Layout,
-    panes: &mut HashMap<PaneId, PtyPane>,
-    agent_panes: &mut HashSet<PaneId>,
-    agent_cmds: &mut HashMap<PaneId, String>,
-    tx: &std::sync::mpsc::Sender<PaneMsg>,
-    geometry: (GridSize, CellPixels),
-    cwd: Option<&std::path::Path>,
-    focused_cwd: Option<&std::path::Path>,
-    cfg: &Config,
-    state: &mut crate::agent::HarnessState,
-    state_path: Option<&std::path::Path>,
-) {
-    let v = Viewport::new(geometry.0.cols);
-    let f = FollowScroll::default();
-    let _ = layout.apply(Action::SpawnAgent, v, f);
-    if let Some(pid) = focused_pane(layout) {
-        agent_panes.insert(pid);
-        agent_cmds.insert(pid, cmd.to_string());
-    }
-    if let Err(e) = sync_panes(
-        layout,
-        panes,
-        tx,
-        geometry,
-        agent_panes,
-        agent_cmds,
-        cwd,
-        focused_cwd,
-        cfg,
-    ) {
-        tracing::error!("sync panes: {e}");
-    }
-    state.record_pick(cmd, known);
-    if let Some(path) = state_path {
-        let _ = crate::agent::save_harness_state(path, state);
+/// The line `⌥+;` types into its new shell: the configured `agent`, or the
+/// `gwae agent` prompt that asks for it when unset.
+pub(crate) fn agent_line(agent: &str) -> String {
+    let agent = agent.trim();
+    if agent.is_empty() {
+        agent_gateway_cmd()
+    } else {
+        agent.to_string()
     }
 }
 
@@ -416,23 +353,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
         });
     }
     let mut panes: HashMap<PaneId, PtyPane> = HashMap::new();
-    // What `⌥+;` remembers: the last pick spawns with no UI. Loaded once at
-    // startup; the loop owns it from here and saves on every pick.
-    let harness_state_path = crate::agent::harness_state_path();
-    let mut harness_state = match &harness_state_path {
-        Some(path) => crate::agent::load_seeded_harness_state(path, &cfg.default_agent),
-        None => crate::agent::HarnessState::default(),
-    };
-    fn resolve_startup_cmd(
-        default_agent: &str,
-        state: &crate::agent::HarnessState,
-    ) -> Option<String> {
-        let ordered = state.clone().order(crate::agent::detect());
-        match crate::agent::plan(default_agent, state, ordered) {
-            crate::agent::Plan::Configured(cmd) | crate::agent::Plan::Auto(cmd) => Some(cmd),
-            _ => None,
-        }
-    }
     let initial = command.clone().unwrap_or_default();
     let initial_sizes: HashMap<_, _> = pane_grid_sizes(&layout, GridSize { cols, rows }, &cfg)
         .into_iter()
@@ -521,14 +441,10 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                     expand_cmd_tildes(standing)
                 } else {
                     first_is_agent = true;
-                    match resolve_startup_cmd(&cfg.default_agent, &harness_state) {
-                        Some(direct) => {
-                            first_agent_cmd = Some(direct.clone());
-                            typed = true;
-                            direct
-                        }
-                        None => agent_gateway_cmd(),
-                    }
+                    let cmd = agent_line(&cfg.agent);
+                    first_agent_cmd = Some(cmd.clone());
+                    typed = true;
+                    cmd
                 }
             } else {
                 initial.clone()
@@ -760,7 +676,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
     // installed mid-session shows up without a restart. The `⌥+;` fast paths
     // (an override, a remembered pick, a lone install) never open it; the
     // `⌥+⇧+;` force-pick always does.
-    let mut harness_pick: Option<HarnessPicker> = None;
     // Force-quit confirmation (⌥+Shift+q): true while the centered disclaimer
     // is up. Quitting kills every pane's process, so the chord arms this
     // overlay and a second deliberate keystroke commits.
@@ -864,13 +779,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                     // one-shot command still exits cleanly by design.
                     if in_layout && total <= 1 && boot.elapsed() < STARTUP_FALLBACK_GRACE {
                         if let Some(died) = agent_cmds.remove(&pid) {
-                            if harness_state.last == died {
-                                harness_state.last.clear();
-                                harness_state.mru.retain(|c| c != &died);
-                                if let Some(path) = harness_state_path.as_deref() {
-                                    let _ = crate::agent::save_harness_state(path, &harness_state);
-                                }
-                            }
                             panes.remove(&pid);
                             agent_panes.insert(pid);
                             needs_sync = true;
@@ -1248,14 +1156,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                             }
                             continue;
                         }
-                        if let Some(pick) = harness_pick.as_mut() {
-                            let query = picker_paste_query(&text);
-                            if !query.is_empty() {
-                                pick.query.push_str(&query);
-                                pick.sel = 0;
-                            }
-                            continue;
-                        }
                         if let Some(p) = focused_pane(&layout).and_then(|pid| panes.get_mut(&pid)) {
                             // Re-frame for this child's current DECSET 2004
                             // state. Agent panes receive the same text event,
@@ -1442,117 +1342,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                             dirty = true;
                             continue;
                         }
-                        // While the harness picker is open it owns the
-                        // keyboard, like the directory picker: printable keys
-                        // filter, arrows and ⌃/⌥+j/k move, ⏎ spawns, esc
-                        // cancels. A pick is remembered in the state file, so
-                        // there is no save key; the shell row spawns a plain
-                        // pane.
-                        if let Some(pick) = harness_pick.as_mut() {
-                            let mut chosen: Option<HarnessChoice> = None;
-                            let mut close = false;
-                            if let Some(d) = picker_step(&ke) {
-                                pick.step(d);
-                            } else {
-                                match ke.code {
-                                    KeyCode::Esc => close = true,
-                                    KeyCode::Backspace => {
-                                        pick.query.pop();
-                                        pick.sel = 0;
-                                    }
-                                    KeyCode::Enter => {
-                                        // Never on auto-repeat: the first Enter
-                                        // closes the overlay and remembers the
-                                        // pick, so a repeat would fall through to
-                                        // a fresh ⌥+; and fast-spawn a second
-                                        // pane from the memory just written.
-                                        if ke.kind != KeyEventKind::Repeat {
-                                            chosen = pick.current();
-                                            close = true;
-                                        }
-                                    }
-                                    KeyCode::Char(c)
-                                        if !ke.modifiers.contains(KeyModifiers::ALT)
-                                            && !ke.modifiers.contains(KeyModifiers::CONTROL) =>
-                                    {
-                                        pick.query.push(c);
-                                        pick.sel = 0;
-                                    }
-                                    _ => {}
-                                }
-                            }
-                            if close {
-                                harness_pick = None;
-                            }
-                            if let Some(choice) = chosen {
-                                // The focused pane is the *old* focus until the
-                                // spawn applies, so capture its cwd now: after
-                                // `layout.apply` the new pane owns focus and
-                                // there is no parent cwd left to read.
-                                let focused_cwd = focused_pane_cwd(
-                                    &layout,
-                                    &panes,
-                                    cfg.spawn_follows_focused_cwd(),
-                                    hatchery_owner,
-                                );
-                                match choice {
-                                    HarnessChoice::Shell => {
-                                        let v = Viewport::new(cols);
-                                        let f = FollowScroll::default();
-                                        let _ = layout.apply(Action::SpawnAgent, v, f);
-                                        if let Err(e) = sync_panes(
-                                            &mut layout,
-                                            &mut panes,
-                                            &tx,
-                                            (GridSize { cols, rows }, cell_pixels),
-                                            &agent_panes,
-                                            &agent_cmds,
-                                            spawn_dir.as_deref(),
-                                            focused_cwd.as_deref(),
-                                            &cfg,
-                                        ) {
-                                            tracing::error!("sync panes: {e}");
-                                        }
-                                    }
-                                    HarnessChoice::Listed(f) => {
-                                        spawn_picked_harness(
-                                            &f.cmd,
-                                            true,
-                                            &mut layout,
-                                            &mut panes,
-                                            &mut agent_panes,
-                                            &mut agent_cmds,
-                                            &tx,
-                                            (GridSize { cols, rows }, cell_pixels),
-                                            spawn_dir.as_deref(),
-                                            focused_cwd.as_deref(),
-                                            &cfg,
-                                            &mut harness_state,
-                                            harness_state_path.as_deref(),
-                                        );
-                                    }
-                                    HarnessChoice::Typed(cmd) => {
-                                        spawn_picked_harness(
-                                            &cmd,
-                                            false,
-                                            &mut layout,
-                                            &mut panes,
-                                            &mut agent_panes,
-                                            &mut agent_cmds,
-                                            &tx,
-                                            (GridSize { cols, rows }, cell_pixels),
-                                            spawn_dir.as_deref(),
-                                            focused_cwd.as_deref(),
-                                            &cfg,
-                                            &mut harness_state,
-                                            harness_state_path.as_deref(),
-                                        );
-                                    }
-                                }
-                            }
-                            dirty = true;
-                            continue;
-                        }
                         // Harness-first scroll: an agent harness (jcode) owns
                         // Ctrl+Shift+J/K natively, so when it is focused the
                         // chord is forwarded to the child untouched instead of
@@ -1603,24 +1392,10 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                     // from the live resolution (override, memory,
                                     // or lone install), so the title names the
                                     // agent `⌥+;` would actually spawn.
-                                    let harness_label = {
-                                        let ordered =
-                                            harness_state.clone().order(crate::agent::detect());
-                                        match crate::agent::plan(
-                                            &cfg.default_agent,
-                                            &harness_state,
-                                            ordered,
-                                        ) {
-                                            crate::agent::Plan::Configured(cmd)
-                                            | crate::agent::Plan::Auto(cmd) => {
-                                                crate::tui::shell_split(&cmd)
-                                                    .first()
-                                                    .cloned()
-                                                    .unwrap_or_default()
-                                            }
-                                            _ => String::new(),
-                                        }
-                                    };
+                                    let harness_label = crate::tui::shell_split(&cfg.agent)
+                                        .first()
+                                        .cloned()
+                                        .unwrap_or_default();
                                     let all = crate::spawndir::candidates(
                                         spawn_dir.as_deref(),
                                         &cfg.agent_dir,
@@ -1632,27 +1407,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                         query: String::new(),
                                         sel: 0,
                                         harness_label,
-                                    });
-                                    dirty = true;
-                                }
-                                Cmd::ForcePick => {
-                                    // `⌥+⇧+;`: the overlay opens unconditionally,
-                                    // ignoring the fast paths `⌥+;` takes. The
-                                    // notice mirrors the `⌥+;` overlay's own
-                                    // wording; the silent case is a healthy
-                                    // bypass of a remembered pick or lone
-                                    // install.
-                                    let ordered =
-                                        harness_state.clone().order(crate::agent::detect());
-                                    harness_pick = Some(HarnessPicker {
-                                        notice: force_pick_notice(
-                                            &cfg.default_agent,
-                                            &harness_state.last,
-                                            &ordered,
-                                        ),
-                                        all: ordered,
-                                        query: String::new(),
-                                        sel: 0,
                                     });
                                     dirty = true;
                                 }
@@ -1691,71 +1445,19 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                     // UI, while anything else opens the
                                     // overlay and spawns on confirm.
                                     if a == Action::SpawnAgent {
-                                        let ordered =
-                                            harness_state.clone().order(crate::agent::detect());
-                                        match crate::agent::plan(
-                                            &cfg.default_agent,
-                                            &harness_state,
-                                            ordered,
-                                        ) {
-                                            crate::agent::Plan::Configured(cmd)
-                                            | crate::agent::Plan::Auto(cmd) => {
-                                                // Capture before the apply: the
-                                                // new pane owns focus afterwards,
-                                                // and its cwd is not born yet.
-                                                let focused_cwd = focused_pane_cwd(
-                                                    &layout,
-                                                    &panes,
-                                                    cfg.spawn_follows_focused_cwd(),
-                                                    hatchery_owner,
-                                                );
-                                                let _ = layout.apply(a, v, f);
-                                                if let Some(pid) = focused_pane(&layout) {
-                                                    agent_panes.insert(pid);
-                                                    agent_cmds.insert(pid, cmd);
-                                                }
-                                                pending_focused_cwd = focused_cwd;
-                                                needs_sync = true;
-                                            }
-                                            crate::agent::Plan::Missing { want, found } => {
-                                                harness_pick = Some(HarnessPicker {
-                                                    all: found,
-                                                    query: String::new(),
-                                                    sel: 0,
-                                                    notice: Some(format!(
-                                                        "`{want}` is not installed"
-                                                    )),
-                                                });
-                                            }
-                                            crate::agent::Plan::Choose(found) => {
-                                                let notice =
-                                                    if !harness_state.last.trim().is_empty() {
-                                                        Some(format!(
-                                                            "remembered `{}` is gone; pick another",
-                                                            harness_state.last.trim()
-                                                        ))
-                                                    } else {
-                                                        None
-                                                    };
-                                                harness_pick = Some(HarnessPicker {
-                                                    all: found,
-                                                    query: String::new(),
-                                                    sel: 0,
-                                                    notice,
-                                                });
-                                            }
-                                            crate::agent::Plan::NoneInstalled { .. } => {
-                                                harness_pick = Some(HarnessPicker {
-                                                    all: Vec::new(),
-                                                    query: String::new(),
-                                                    sel: 0,
-                                                    notice: Some(
-                                                        "No agent harness found — type a command or take a shell"
-                                                            .to_string(),
-                                                    ),
-                                                });
-                                            }
+                                        let focused_cwd = focused_pane_cwd(
+                                            &layout,
+                                            &panes,
+                                            cfg.spawn_follows_focused_cwd(),
+                                            hatchery_owner,
+                                        );
+                                        let _ = layout.apply(a, v, f);
+                                        if let Some(pid) = focused_pane(&layout) {
+                                            agent_panes.insert(pid);
+                                            agent_cmds.insert(pid, agent_line(&cfg.agent));
                                         }
+                                        pending_focused_cwd = focused_cwd;
+                                        needs_sync = true;
                                         dirty = true;
                                         continue;
                                     }
@@ -2185,9 +1887,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
             }
             if let Some(pick) = &dir_pick {
                 draw_dir_picker(&mut frame, cols, rows, pick, &pal);
-            }
-            if let Some(pick) = &harness_pick {
-                draw_harness_picker(&mut frame, cols, rows, pick, &pal);
             }
             // Topmost: the destructive confirmation must never be obscured by
             // chrome that happens to be showing when the chord is pressed.
@@ -2659,63 +2358,11 @@ mod tests {
         }
     }
 
-    fn notice_found(cmds: &[&str]) -> Vec<crate::agent::Found> {
-        cmds.iter()
-            .map(|c| crate::agent::Found {
-                cmd: c.to_string(),
-                label: c.to_string(),
-                path: std::path::PathBuf::from("/bin").join(c),
-            })
-            .collect()
-    }
-
     #[test]
-    fn the_force_pick_notice_bypasses_every_fast_path_silently_when_healthy() {
-        // The force-pick promise: a healthy remembered pick (or a lone
-        // install) still opens the picker rather than spawning. `plan` would
-        // resolve both of these to Configured/Auto, which is exactly what the
-        // force-pick chord must ignore.
-        let ordered = notice_found(&["claude"]);
-        assert_eq!(force_pick_notice("", "claude", &ordered), None);
-        // No memory, no override, several harnesses: the plain choose case
-        // carries no notice either.
-        let ordered = notice_found(&["claude", "aider"]);
-        assert_eq!(force_pick_notice("", "", &ordered), None);
-    }
-
-    #[test]
-    fn the_force_pick_notice_explains_overrides_stale_memory_and_empty_scans() {
-        // A missing override is named, mirroring the Missing plan arm.
-        let ordered = notice_found(&["claude"]);
-        assert_eq!(
-            force_pick_notice("jcode-not-real", "", &ordered),
-            Some("`jcode-not-real` is not installed".to_string())
-        );
-        // A stale remembered pick is named, mirroring the Choose notice.
-        assert_eq!(
-            force_pick_notice("", "gone-xyz", &ordered),
-            Some("remembered `gone-xyz` is gone; pick another".to_string())
-        );
-        // A live override is called out: it still wins for ⌥+;, so the pick
-        // here only steers this pane. It outranks memory, so with a stale
-        // pick alongside, the override is what the notice names.
-        // (`sh` stands in for an installed override; Windows has no sh, so
-        // these two arms are unix-only.)
-        #[cfg(unix)]
-        {
-            assert_eq!(
-                force_pick_notice("sh", "claude", &ordered),
-                Some("default_agent `sh` still wins for ⌥+;".to_string())
-            );
-            assert_eq!(
-                force_pick_notice("sh", "gone-xyz", &ordered),
-                Some("default_agent `sh` still wins for ⌥+;".to_string())
-            );
-        }
-        // Nothing installed at all: same line as the NoneInstalled overlay.
-        assert_eq!(
-            force_pick_notice("", "", &[]),
-            Some("No agent harness found — type a command or take a shell".to_string())
-        );
+    fn spawn_agent_types_the_agent_key_or_the_prompt() {
+        assert_eq!(agent_line("x"), "x");
+        assert_eq!(agent_line("  jcode --fast "), "jcode --fast");
+        assert!(agent_line("").ends_with(" agent"), "{}", agent_line(""));
+        assert!(agent_line("   ").ends_with(" agent"));
     }
 }

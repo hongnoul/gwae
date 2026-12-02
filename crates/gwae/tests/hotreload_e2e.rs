@@ -699,7 +699,7 @@ fn a_picked_spawn_directory_survives_a_reload() {
 /// An `⌥+;` agent pane must come through a reload as the *same live harness*.
 ///
 /// This is the case the whole feature is for: the reason restarting hurts is
-/// that it kills agents mid-task. `default_agent` points at `cat` here, which
+/// that it kills agents mid-task. `agent` points at `cat` here, which
 /// is a stand-in with the two properties that matter — it is long-lived and
 /// it is identifiable in the process table.
 ///
@@ -713,11 +713,8 @@ fn a_picked_spawn_directory_survives_a_reload() {
 #[test]
 fn an_agent_pane_survives_a_reload_as_the_same_process() {
     let mut s = Session::start("sh -i");
-    std::fs::write(
-        s.dir.join("gwae/gwae.toml"),
-        "default_agent = \"/bin/cat\"\n",
-    )
-    .expect("config with an identifiable agent");
+    std::fs::write(s.dir.join("gwae/gwae.toml"), "agent = \"/bin/cat\"\n")
+        .expect("config with an identifiable agent");
     // The TUI picks config edits up on a poll, so give the reload a moment
     // to land before the spawn key: otherwise the press resolves against
     // the pre-edit config.

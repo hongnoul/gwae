@@ -98,7 +98,7 @@ impl Session {
         std::fs::create_dir_all(dir.join("gwae")).expect("temp config dir");
         std::fs::write(
             dir.join("gwae/gwae.toml"),
-            "startup_panes = 1\ndefault_agent = \"jcode\"\ndefault_column_width = \"quarter\"\n\
+            "startup_panes = 1\nagent = \"jcode\"\ndefault_column_width = \"quarter\"\n\
              [minimap]\nshow = false\n\
              [update]\ncheck = false\n",
         )
