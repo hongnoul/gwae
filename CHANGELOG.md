@@ -19,6 +19,16 @@ changelog, updated per PR). The format is based on
   status is no longer stored in reload/session data, so reloading into a
   pre-purge build starts panes fresh. Revert point: tag
   `pre-status-purge`.
+- **Agents are just commands typed into a shell.** Harness detection, the
+  `⌥+⇧+;` picker, and agent pane tracking are gone. `⌥+;` opens a shell and
+  types the `agent` key (renamed from `default_agent`), asking for it once
+  when unset. The first pane is a plain shell unless a startup command is
+  set. Restored sessions bring every pane back as a shell in its saved cwd,
+  without `--resume`. `⌃+⇧+J/K` always scrolls gwae's history.
+
+### Added
+- **`gwae spawn -- <cmd>`** opens a shell pane beside the focused one in the
+  running gwae and types the command into it. Focus stays where it was.
 
 ### Fixed
 - **Closing a pane no longer kills shared daemons it happened to start.**

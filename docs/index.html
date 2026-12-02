@@ -199,7 +199,7 @@
 gwae run "claude"     # start with Claude Code in the first pane
 gwae run "codex"      # or Codex CLI
 gwae doctor           # check config</code></pre>
-        <p>New columns open to the right of focus. <code>⌥+;</code> spawns your configured agent, or offers a picker of installed agents when none is configured.</p>
+        <p>New columns open to the right of focus. <code>⌥+;</code> spawns your configured agent, or asks for one when none is configured.</p>
       </section>
 
       <section>
@@ -212,7 +212,7 @@ gwae doctor           # check config</code></pre>
         <ul>
           <li>Fixed width columns (<code>1/4</code> default, <code>⌥+r</code> to cycle). Rows scroll past the edge, they do not squeeze.</li>
           <li>Scroll snaps to column boundaries. No slivers.</li>
-          <li>One process. No daemon, no socket. Agent persistence is <code>claude --resume</code> or <code>jcode --resume</code>.</li>
+          <li>One process. No daemon. Agent persistence is <code>claude --resume</code> or <code>jcode --resume</code>.</li>
           <li>macOS native: any macOS terminal, pbcopy clipboard.</li>
           <li>Kitty graphics support is partial: pane-local direct RGB/RGBA placements and replies enable tdf's image and zoom path. Quiet Unicode-placeholder images are validated and remapped.</li>
         </ul>
@@ -237,7 +237,7 @@ drag           select and copy</code></pre>
         <p><code>~/.config/gwae/gwae.toml</code>. All keys optional.</p>
         <pre><code>default_column_width = "quarter"
 theme = "catppuccin-mocha"
-default_agent = "claude"
+agent = "claude"
 startup_panes = 1</code></pre>
       </section>
 
