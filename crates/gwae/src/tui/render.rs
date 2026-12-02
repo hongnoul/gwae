@@ -494,7 +494,6 @@ pub(crate) fn render_frame_with_images(
                         }
                     }
                 }
-                canvas.rect(boxr, color, prio, bold);
                 continue;
             }
             canvas.rect(boxr, color, prio, bold);
@@ -1661,7 +1660,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn skeleton_fills_empty_right_side_with_placeholder_boxes() {
+    fn empty_right_side_has_no_placeholder_frames() {
         let layout = Layout::new(2);
         let mut panes: HashMap<PaneId, PtyPane> = HashMap::new();
         let cols: u16 = 80;
@@ -1682,28 +1681,14 @@ pub(crate) mod tests {
         let at = |x: u16, y: u16| out[y as usize * cols as usize + x as usize];
         let ranges = layout.column_x_ranges(layout.focus.row, cols).unwrap();
         let live_end = ranges.last().unwrap().1 as u16;
-        assert_eq!(
-            at(live_end, 0).ch,
-            '┬',
-            "boundary between live and placeholder at {live_end}"
-        );
-        assert_eq!(at(cols - 1, 0).ch, '╮', "skeleton reaches screen edge");
-        assert_eq!(at(cols - 1, rows - 1).ch, '╯', "bottom-right corner");
-        assert_eq!(at(live_end, rows / 2).ch, '│', "boundary is one rule");
-        assert_eq!(at(live_end - 1, rows / 2).ch, ' ', "no rule left of it");
-        assert_eq!(at(live_end + 1, rows / 2).ch, ' ', "no rule right of it");
-        let mid_rules: Vec<u16> = ((live_end + 1)..cols - 1)
-            .filter(|x| at(*x, rows / 2).ch == '│')
-            .collect();
-        assert_eq!(
-            mid_rules.len(),
-            1,
-            "one placeholder divider, got {mid_rules:?}"
-        );
-        assert_eq!(at(cols - 2, rows / 2).ch, ' ', "no sliver before the edge");
-        for x in [live_end, mid_rules[0], cols - 1] {
-            assert_eq!(at(x, 0).style.fg, white, "frame color at x={x}");
+        assert_eq!(at(live_end, 0).ch, '╮', "live grid closes at {live_end}");
+        assert_eq!(at(live_end, rows / 2).ch, '│', "live right edge");
+        for x in (live_end + 1)..cols {
+            for y in 0..rows {
+                assert_eq!(at(x, y).ch, ' ', "empty area has no guidelines at ({x},{y})");
+            }
         }
+        assert_eq!(at(live_end, 0).style.fg, white, "frame color");
     }
 
     #[test]

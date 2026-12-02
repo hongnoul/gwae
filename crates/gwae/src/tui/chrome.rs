@@ -1070,12 +1070,16 @@ mod tests {
                     "no vertical rules at cols={cols} filled={filled}"
                 );
                 match &reference {
-                    None => reference = Some(b),
-                    Some(r) => assert_eq!(
-                        &b, r,
+                    None => reference = Some(b.clone()),
+                    Some(ref r) => assert_eq!(
+                        &b[..r.len().min(b.len())],
+                        &r[..r.len().min(b.len())],
                         "grid moved at cols={cols} with {filled} live columns: \
                          {b:?} != {r:?}"
                     ),
+                }
+                if reference.as_ref().is_some_and(|r| b.len() > r.len()) {
+                    reference = Some(b);
                 }
             }
             let r = reference.unwrap();
