@@ -827,7 +827,7 @@ pub(crate) mod tests {
             image_activity: None,
             image_view: None,
             promote_streak: 0,
-            veil_until: None,
+            veil_until: Some(std::time::Instant::now() + std::time::Duration::from_secs(60)),
         };
         feed_pane_output(&mut pane, b"jcode\r\n$ jcode", true, true);
         let mut panes = HashMap::from([(pid, pane)]);
