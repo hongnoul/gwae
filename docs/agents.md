@@ -23,14 +23,13 @@ instead of cramming. Each harness keeps its own persistence
 - Never launch gwae from an agent turn: it takes over the terminal. Tell the
   user to run it.
 
-Panes report agent status; hold ⌥ for the dashboard, ⌥+g jumps to the
-neediest pane.
+Hold ⌥ for the dashboard, a map of every pane.
 
 keybinds (all ⌥ chords; Shift variants noted):
 - focus: ⌥+h/j/k/l; move pane: ⌥+Shift+h/j/k/l
 - new column: ⌥+Enter; split below: ⌥+b
 - new agent: ⌥+; (remembers pick); pick agent: ⌥+Shift+;
 - cycle width: ⌥+r; full width: ⌥+f; kill pane: ⌥+q; force quit: ⌥+Shift+q
-- spawn dir: ⌥+d; smart jump: ⌥+g; scrollback: ⌥+up/down
+- spawn dir: ⌥+d; scrollback: ⌥+up/down
 - help: ⌥+/; quit: ⌥+Shift+q in the confirm dialog
 ```

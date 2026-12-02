@@ -6,6 +6,20 @@ changelog, updated per PR). The format is based on
 
 ## [Unreleased]
 
+### Removed
+- **Agent status is gone.** The OSC 133 scan, the output-activity heuristic,
+  and the jcode daemon poll were unreliable, and the poll used an
+  unofficial interface. `⌥+g` smart jump is removed and `⌥+g` now reaches
+  the pane. Dashboard tiles are blank squares (focused tile in the accent
+  color) with no footer, and the destructive picker uses the accent color.
+  Removed config: `[theme] running`, `idle`, `failed` and `[minimap] mode =
+  "overlay"` / `"edge_ticks"`. A config still setting them fails to parse
+  and gwae falls back to defaults: delete those lines (or set `mode =
+  "off"`). `minimap.show_counts` and `minimap.max_width` are ignored. Pane
+  status is no longer stored in reload/session data, so reloading into a
+  pre-purge build starts panes fresh. Revert point: tag
+  `pre-status-purge`.
+
 ### Fixed
 - **Closing a pane no longer kills shared daemons it happened to start.**
   Teardown used to SIGKILL every `ppid` descendant of the pane, so a

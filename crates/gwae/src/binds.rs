@@ -298,7 +298,7 @@ mod tests {
         // for the rest. Require that kill, spawn, and jump are present so a new
         // user copying from the apex page can operate gwae.
         let readme = include_str!("../../../README.md");
-        for key in ["⌥+q", "⌥+;", "⌥+g", "⌥+h", "⌥+Enter"] {
+        for key in ["⌥+q", "⌥+;", "⌥+h", "⌥+Enter"] {
             assert!(readme.contains(key), "README documents {key}");
         }
     }

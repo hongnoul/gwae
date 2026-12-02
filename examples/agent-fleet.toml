@@ -1,5 +1,5 @@
 # gwae config for a fleet of CLI agents.
-# Four quarter-width columns at launch, minimap on, agent gateway
+# Four quarter-width columns at launch, agent gateway
 # defaulting to Claude Code. `⌥+;` opens a new agent column.
 
 startup_panes = 4

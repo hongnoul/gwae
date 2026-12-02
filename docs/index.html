@@ -219,24 +219,12 @@ gwae doctor           # check config</code></pre>
       </section>
 
       <section>
-        <h2>Agent status</h2>
-        <p>Reads standard <a href="https://gitlab.freedesktop.org/terminal-wg/specifications/-/blob/master/docs/OSC-133.md">OSC 133</a> markers when available. Otherwise, output activity and idle time provide a heuristic, not a guarantee that an agent needs input.</p>
-        <pre><code>» working   ! needs input   ✓ done   ✗ failed</code></pre>
-        <p>Hold <code>⌥</code> for dashboard. <code>⌥+g</code> jumps to the pane that needs you.</p>
-        <div class="gif">
-          <img src="assets/gwae-attention.gif" loading="lazy" alt="gwae Option-G smart-jump: hold Option to reveal the dashboard, tap Option-G to jump to the pane that needs attention" />
-        </div>
-        <p><a href="assets/gwae-attention.mp4">Watch the attention demo as MP4</a>.</p>
-      </section>
-
-      <section>
         <h2>Keys</h2>
         <p>All chords use <code class="mod">⌥</code> (<span class="mod-name">Option</span>). Other keys go to the focused pane.</p>
         <pre><code>⌥+Enter        new column to right of focus
 ⌥+;            spawn agent
 ⌥+h/j/k/l      focus left/down/up/right
 ⌥+Shift+h/j/k/l move pane
-⌥+g            jump to pane that needs attention
 ⌥+/            help
 ⌥+q            kill pane
 click          focus pane

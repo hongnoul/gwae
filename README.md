@@ -43,8 +43,7 @@ brew install hongnoul/tap/gwae
 
 | Feature | Default | What it does |
 | ------- | --- | ------------ |
-| Heads-up&nbsp;display | hold ⌥ | Live agent status minimap over standard OSC&nbsp;133 with Running, Idle, and Failed states |
-| Smart&nbsp;jump | ⌥+g | Cycles through Idle panes with Failed states ranked first |
+| Heads-up&nbsp;display | hold ⌥ | A map of every pane, shown while ⌥ is held; click a tile to focus it |
 | Hatchery | ⌥+d | Opens the spawn-directory picker to choose where the next pane process starts |
 | Agent&nbsp;selector | ⌥+Shift+; | Opens the harness picker to spawn a specific agent instead of your default choice |
 | Drag&nbsp;to&nbsp;copy | drag | Left-drag selects and copies on release via pbcopy with OSC 52 fallback for remote sessions |
@@ -96,9 +95,8 @@ press ⌃+⇧+K and ⌃+⇧+J for the three-line transcript scroll, noting it
 goes to the agent itself inside agent panes. Left and right arrows
 always type into the pane, never scroll. Confirm history moves without
 moving focus.
-7. Stuck panes: have me hold ⌥ for the dashboard (» working, ! needs
-input, ✗ failed), then ⌥+g to jump to the neediest pane. Mention
-clicking a tile focuses it.
+7. Pane map: have me hold ⌥ for the dashboard, a map of every pane.
+Mention clicking a tile focuses it.
 8. Help and quit: show ⌥+/ (cheat sheet), ⌥+q (close pane),
 ⌥+Shift+q (quit; last pane exiting quits gwae).
 9. Health: only now, have me type exit in panes until one shell is left,
