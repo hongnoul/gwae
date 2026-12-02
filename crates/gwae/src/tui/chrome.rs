@@ -143,36 +143,9 @@ pub(crate) fn tile_colors(bg: CColor, pal: &Palette) -> (CColor, CColor) {
     }
 }
 
-pub(crate) fn visible_column_range(
-    layout: &Layout,
-    row_idx: usize,
-    cols: u16,
-) -> Option<(usize, usize)> {
-    let row = layout.rows.get(row_idx)?;
-    let ranges = layout.column_x_ranges(row.id, cols)?;
-    let total = ranges.last().map(|r| r.1).unwrap_or(0);
-    if total <= cols as u32 {
-        return None;
-    }
-    let max_scroll = total.saturating_sub(cols as u32);
-    let start = (row.scroll_x.max(0) as u32).min(max_scroll);
-    let end = start + cols as u32;
-    let mut first = None;
-    let mut last = 0usize;
-    for (i, (s, e)) in ranges.iter().enumerate() {
-        if *e > start && *s < end {
-            first.get_or_insert(i);
-            last = i;
-        }
-    }
-    first.map(|f| (f, last))
-}
-
 pub(crate) struct HudPlan {
     pub(crate) rect: Rect,
     pub(crate) row_y: Vec<u16>,
-    pub(crate) ruler_y: Vec<Option<u16>>,
-    pub(crate) rulers: Vec<Option<(usize, usize)>>,
     pub(crate) map_ox: u16,
     pub(crate) gutter: Vec<String>,
     pub(crate) gutter_w: u16,
@@ -235,11 +208,7 @@ pub(crate) fn plan_center_minimap(
         map.height = shown_rows;
     }
 
-    let rulers: Vec<Option<(usize, usize)>> = (0..shown_rows as usize)
-        .map(|i| visible_column_range(layout, start + i, cols))
-        .collect();
-    let ruler_rows = rulers.iter().filter(|r| r.is_some()).count();
-    let body_rows = shown_rows as usize + ruler_rows + usize::from(hidden > 0);
+    let body_rows = shown_rows as usize + usize::from(hidden > 0);
 
     let map_row_w = (gutter_w + u16::from(gutter_w > 0) + map.width) as usize;
     let hidden_after = hidden.saturating_sub(hidden_before);
@@ -259,16 +228,9 @@ pub(crate) fn plan_center_minimap(
     let inner_ox = ox;
     let mut y = oy;
     let mut row_y = Vec::with_capacity(shown_rows as usize);
-    let mut ruler_y = Vec::with_capacity(shown_rows as usize);
-    for r in rulers.iter() {
+    for _ in 0..shown_rows {
         row_y.push(y as u16);
         y += 1;
-        if r.is_some() {
-            ruler_y.push(Some(y as u16));
-            y += 1;
-        } else {
-            ruler_y.push(None);
-        }
     }
     let note_y = (hidden > 0).then_some(y as u16);
     Some(HudPlan {
@@ -279,8 +241,6 @@ pub(crate) fn plan_center_minimap(
             h: bh as u16,
         },
         row_y,
-        ruler_y,
-        rulers,
         map_ox: (inner_ox + gutter_w as usize + usize::from(gutter_w > 0)) as u16,
         gutter,
         gutter_w,
@@ -412,34 +372,6 @@ pub(crate) fn paint_center_minimap(
         for dx in 0..tile.w as usize {
             let x = map_ox + tile.x as usize + dx;
             put(out, x as u16, gy as u16, ' ', fg, bgc, tile.focus_col);
-        }
-    }
-    for (i, ry) in plan.ruler_y.iter().enumerate() {
-        let (Some(ry), Some((first, last))) = (ry, plan.rulers[i]) else {
-            continue;
-        };
-        let span: Vec<&gwae_layout::minimap::MinimapCell> = plan
-            .map
-            .cells
-            .iter()
-            .filter(|c| c.y as usize == i && c.column >= first && c.column <= last)
-            .collect();
-        let (Some(s), Some(e)) = (
-            span.iter().map(|c| c.x).min(),
-            span.iter().map(|c| c.x + c.w).max(),
-        ) else {
-            continue;
-        };
-        for x in s..e {
-            put(
-                out,
-                (map_ox + x as usize) as u16,
-                *ry,
-                '─',
-                focus_color,
-                bg,
-                false,
-            );
         }
     }
     if let Some(ny) = plan.note_y {
@@ -610,7 +542,7 @@ mod tests {
     use super::super::render::tests::{no_map, pal_accent, pal_of};
     use super::*;
     use crate::theme::Palette;
-    use gwae_layout::{Action, FollowScroll, Layout, PaneId, Viewport};
+    use gwae_layout::{Layout, PaneId};
     use gwae_term::{CColor, Cell};
     use std::collections::HashMap;
 
@@ -719,7 +651,7 @@ mod tests {
             assert_eq!(plan.note_y, None, "nothing cut, no note row");
             assert_eq!(
                 plan.rect.h as usize,
-                plan.row_y.len() + plan.ruler_y.iter().flatten().count(),
+                plan.row_y.len(),
                 "strip rows only"
             );
             let mut out = vec![Cell::default(); 100 * 24];
@@ -856,32 +788,6 @@ mod tests {
     }
 
     #[test]
-    fn dashboard_underlines_the_columns_that_are_on_screen() {
-        let (mut layout, _) = dashboard_layout(8);
-        let plan = plan_center_minimap(100, 24, &layout, &crate::config::Minimap::default())
-            .expect("dashboard fits");
-        assert_eq!(plan.rulers.len(), 1, "one strip");
-        let (first, last) = plan.rulers[0].expect("an overflowing strip gets a ruler");
-        assert_eq!((first, last), (0, 3), "columns 1-4 are on screen at rest");
-        let v = Viewport::new(100);
-        let f = FollowScroll::default();
-        for _ in 0..5 {
-            let _ = layout.apply(Action::FocusRight, v, f);
-        }
-        let plan2 = plan_center_minimap(100, 24, &layout, &crate::config::Minimap::default())
-            .expect("dashboard fits");
-        let (f2, l2) = plan2.rulers[0].expect("still overflowing");
-        assert!(
-            f2 > first && l2 > last,
-            "the visible span follows the viewport: {f2}..{l2} vs {first}..{last}"
-        );
-        let (small, _) = dashboard_layout(2);
-        let plan3 = plan_center_minimap(100, 24, &small, &crate::config::Minimap::default())
-            .expect("dashboard fits");
-        assert_eq!(plan3.rulers[0], None, "no ruler when the strip fits");
-    }
-
-    #[test]
     fn clicking_a_tile_resolves_to_the_pane_it_draws() {
         let (layout, ids) = dashboard_layout(4);
         let plan = plan_center_minimap(100, 24, &layout, &crate::config::Minimap::default())
@@ -951,13 +857,12 @@ mod tests {
             let last_body = plan
                 .row_y
                 .iter()
-                .chain(plan.ruler_y.iter().flatten())
                 .max()
                 .copied()
                 .unwrap();
             assert!(
                 ny > last_body,
-                "note below every strip/ruler row (focus {focus})"
+                "note below every strip row (focus {focus})"
             );
             assert_eq!(ny, plan.rect.y + plan.rect.h - 1, "note is the last row");
             let mut out = vec![Cell::default(); 100 * 24];
