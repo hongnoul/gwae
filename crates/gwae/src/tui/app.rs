@@ -95,8 +95,14 @@ impl StripRunner {
 
     fn env(&self) -> Vec<(String, String)> {
         vec![
-            ("GWAE_CWD_FILE".into(), self.cwd_file.to_string_lossy().into_owned()),
-            ("GWAE_CHOOSER_FILE".into(), self.chooser_file.to_string_lossy().into_owned()),
+            (
+                "GWAE_CWD_FILE".into(),
+                self.cwd_file.to_string_lossy().into_owned(),
+            ),
+            (
+                "GWAE_CHOOSER_FILE".into(),
+                self.chooser_file.to_string_lossy().into_owned(),
+            ),
         ]
     }
 
@@ -123,14 +129,44 @@ impl StripRunner {
     }
 }
 
-fn new_dir_picker(cfg: &Config, spawn_dir: Option<&std::path::Path>) -> DirPicker {
-    let harness_label = crate::tui::shell_split(&cfg.agent)
-        .first()
-        .cloned()
-        .unwrap_or_default();
-    let hist = crate::spawndir::History::load();
-    let all = crate::spawndir::candidates_with(spawn_dir, &cfg.agent_dir, &[], &[], &hist.paths());
-    DirPicker::new(all, harness_label, spawn_dir.map(|p| p.to_path_buf()), hist)
+#[allow(clippy::too_many_arguments)]
+fn launch_strip(
+    layout: &mut Layout,
+    cols: u16,
+    cfg: &Config,
+    spawn_dir: Option<&std::path::Path>,
+    line: String,
+    typeahead: &mut HashMap<PaneId, crate::control::SpawnSpec>,
+    explorers: &mut HashMap<PaneId, StripRunner>,
+) {
+    let row = layout.focus.row;
+    let start = cfg
+        .empty_strip
+        .start_dir()
+        .or_else(|| spawn_dir.map(|p| p.to_path_buf()))
+        .or_else(|| std::env::current_dir().ok());
+    let v = Viewport::new(cols);
+    let _ = layout.apply(Action::SpawnAgent, v, FollowScroll::default());
+    let Some(pid) = focused_pane(layout) else {
+        return;
+    };
+    if let Some(c) = layout
+        .row_mut(row)
+        .and_then(|r| r.columns.iter_mut().find(|c| c.panes.contains(&pid)))
+    {
+        c.width = cfg.empty_strip.width;
+    }
+    let _ = layout.apply(Action::FocusPane(pid), v, FollowScroll::default());
+    let ex = StripRunner::new(pid, row);
+    typeahead.insert(
+        pid,
+        crate::control::SpawnSpec {
+            input: line,
+            cwd: start,
+            env: ex.env(),
+        },
+    );
+    explorers.insert(pid, ex);
 }
 
 fn focused_pane_cwd(
@@ -457,8 +493,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
     let mut exe_wait_start: Option<Instant> = None;
     let mut size_check = Instant::now();
     let mut last_activity = Instant::now();
-    let mut dir_pick: Option<DirPicker> = None;
-    let mut pick_auto = false;
     let mut pick_dismissed_row: Option<gwae_layout::RowId> = None;
     let mut quit_confirm = false;
     let mut selection: Option<Selection<PaneId>> = None;
@@ -555,7 +589,10 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                             .iter()
                             .map(|p| ("GWAE_PICKED".to_string(), p.to_string_lossy().into_owned()))
                             .chain(dir.iter().map(|d| {
-                                ("GWAE_PICKED_DIR".to_string(), d.to_string_lossy().into_owned())
+                                (
+                                    "GWAE_PICKED_DIR".to_string(),
+                                    d.to_string_lossy().into_owned(),
+                                )
                             }))
                             .collect::<Vec<_>>();
                         let next = dir.clone().and_then(|d| {
@@ -592,6 +629,9 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                             _ => {
                                 let _ = layout.apply(Action::ClosePane(pid), v, f);
                             }
+                        }
+                        if dir.is_some() {
+                            hatchery_owner = focused_pane(&layout);
                         }
                         ex.cleanup();
                         needs_sync = true;
@@ -841,14 +881,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                             quit_confirm = false;
                             continue;
                         }
-                        if let Some(pick) = dir_pick.as_mut() {
-                            let query = picker_paste_query(&text);
-                            if !query.is_empty() {
-                                pick.query.push_str(&query);
-                                pick.sel = 0;
-                            }
-                            continue;
-                        }
                         if let Some(p) = focused_pane(&layout).and_then(|pid| panes.get_mut(&pid)) {
                             let bracketed = p.grid.wants_bracketed_paste();
                             let bytes = select::paste_bytes(&text, bracketed);
@@ -931,127 +963,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                             dirty = true;
                             continue;
                         }
-                        let nav_is_noop = match handle_key(&ke) {
-                            Some(Cmd::Act(
-                                a @ (Action::FocusLeft
-                                | Action::FocusRight
-                                | Action::FocusUp
-                                | Action::FocusDown
-                                | Action::MovePaneLeft
-                                | Action::MovePaneRight
-                                | Action::MovePaneUp
-                                | Action::MovePaneDown),
-                            )) => {
-                                let mut probe = layout.clone();
-                                let _ =
-                                    probe.apply(a, Viewport::new(cols), FollowScroll::default());
-                                probe.focus.row == layout.focus.row
-                                    && probe.rows.len() == layout.rows.len()
-                            }
-                            _ => false,
-                        };
-                        if pick_auto && dir_pick.is_some() && nav_is_noop {
-                            continue;
-                        }
-                        if pick_auto
-                            && dir_pick.is_some()
-                            && (matches!(
-                                ke.code,
-                                KeyCode::Char('\u{2206}') | KeyCode::Char('\u{2da}')
-                            ) || (ke.modifiers.contains(KeyModifiers::ALT)
-                                && !matches!(
-                                    ke.code,
-                                    KeyCode::Char('s') | KeyCode::Char('\u{df}')
-                                )))
-                        {
-                            dir_pick = None;
-                            pick_auto = false;
-                            pick_dismissed_row = Some(layout.focus.row);
-                            dirty = true;
-                        }
-                        if let Some(pick) = dir_pick.as_mut() {
-                            let alt = ke.modifiers.contains(KeyModifiers::ALT);
-                            let mut chosen: Option<(std::path::PathBuf, bool)> = None;
-                            let mut close = false;
-                            if !pick.nav(&ke) {
-                                match ke.code {
-                                    KeyCode::Esc => close = true,
-                                    KeyCode::Backspace => {
-                                        pick.query.pop();
-                                        pick.sel = 0;
-                                    }
-                                    KeyCode::Enter => {
-                                        if let Some(c) = pick.current() {
-                                            if !pick.drill(&c) {
-                                                chosen = Some((c.path, false));
-                                                close = true;
-                                            }
-                                        } else if pick.can_deepen() {
-                                            pick.deepen();
-                                        } else {
-                                            close = true;
-                                        }
-                                    }
-                                    KeyCode::Char('s') if alt => {
-                                        if let Some(c) = pick.current() {
-                                            chosen = Some((c.path, true));
-                                        }
-                                        close = true;
-                                    }
-                                    KeyCode::Char('\u{df}') => {
-                                        if let Some(c) = pick.current() {
-                                            chosen = Some((c.path, true));
-                                        }
-                                        close = true;
-                                    }
-                                    KeyCode::Char(c)
-                                        if !alt
-                                            && !ke.modifiers.contains(KeyModifiers::CONTROL) =>
-                                    {
-                                        pick.query.push(c);
-                                        pick.sel = 0;
-                                    }
-                                    _ => {}
-                                }
-                            }
-                            if let Some((path, _)) = &chosen {
-                                pick.remember(path);
-                            }
-                            let harness_for_save = pick.harness_label.clone();
-                            let on_empty_strip = layout.row_is_empty(layout.focus.row);
-                            let spawn_into_strip =
-                                (pick_auto || on_empty_strip) && chosen.is_some();
-                            if close {
-                                dir_pick = None;
-                                if pick_auto || on_empty_strip {
-                                    pick_dismissed_row = Some(layout.focus.row);
-                                }
-                                pick_auto = false;
-                            }
-                            if spawn_into_strip {
-                                pending_input.push_front(Event::Key(
-                                    crossterm::event::KeyEvent::new(
-                                        KeyCode::Char('\u{2026}'),
-                                        KeyModifiers::NONE,
-                                    ),
-                                ));
-                            }
-                            if let Some((path, save)) = chosen {
-                                spawn_dir = Some(path.clone());
-                                hatchery_owner = focused_pane(&layout);
-                                let shown = crate::spawndir::tilde(&path);
-                                if save {
-                                    if let Err(e) =
-                                        write_harness_dir(&cfg_path, &harness_for_save, &shown)
-                                    {
-                                        tracing::warn!("spawn dir save error: {e}");
-                                    }
-                                }
-                                cfg_mtime = Config::mtime(&cfg_path);
-                            }
-                            dirty = true;
-                            continue;
-                        }
                         if let Some(cmd) = handle_key(&ke) {
                             let kills = matches!(cmd, Cmd::Act(Action::KillPane));
                             if kills {
@@ -1104,8 +1015,21 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                     hud_active = !hud_was_active;
                                     dirty = true;
                                 }
-                                Cmd::DirPick => {
-                                    dir_pick = Some(new_dir_picker(&cfg, spawn_dir.as_deref()));
+                                Cmd::Explore => {
+                                    if let crate::config::StripRun::Command(line) =
+                                        cfg.empty_strip.run()
+                                    {
+                                        launch_strip(
+                                            &mut layout,
+                                            cols,
+                                            &cfg,
+                                            spawn_dir.as_deref(),
+                                            line,
+                                            &mut typeahead,
+                                            &mut explorers,
+                                        );
+                                        needs_sync = true;
+                                    }
                                     dirty = true;
                                 }
                                 Cmd::ScrollBack(d) => {
@@ -1462,49 +1386,21 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
         if !strip_empty {
             pick_dismissed_row = None;
         }
-        if strip_empty && dir_pick.is_none() && pick_dismissed_row != Some(layout.focus.row) {
-            let run = cfg.empty_strip.run();
-            if let crate::config::StripRun::Command(line) = run {
-                let row = layout.focus.row;
-                let start = cfg
-                    .empty_strip
-                    .start_dir()
-                    .or_else(|| spawn_dir.clone())
-                    .or_else(|| std::env::current_dir().ok());
-                let v = Viewport::new(cols);
-                let _ = layout.apply(Action::SpawnAgent, v, FollowScroll::default());
-                if let Some(pid) = focused_pane(&layout) {
-                    if let Some(c) = layout
-                        .row_mut(row)
-                        .and_then(|r| r.columns.iter_mut().find(|c| c.panes.contains(&pid)))
-                    {
-                        c.width = cfg.empty_strip.width;
-
-                    }
-                    let _ = layout.apply(Action::FocusPane(pid), v, FollowScroll::default());
-                    let ex = StripRunner::new(pid, row);
-                    typeahead.insert(
-                        pid,
-                        crate::control::SpawnSpec {
-                            input: line,
-                            cwd: start,
-                            env: ex.env(),
-                        },
-                    );
-                    explorers.insert(pid, ex);
-                }
+        if strip_empty && pick_dismissed_row != Some(layout.focus.row) {
+            if let crate::config::StripRun::Command(line) = cfg.empty_strip.run() {
+                launch_strip(
+                    &mut layout,
+                    cols,
+                    &cfg,
+                    spawn_dir.as_deref(),
+                    line,
+                    &mut typeahead,
+                    &mut explorers,
+                );
                 needs_sync = true;
-            } else if run == crate::config::StripRun::Nothing {
-                pick_dismissed_row = Some(layout.focus.row);
             } else {
-                dir_pick = Some(new_dir_picker(&cfg, spawn_dir.as_deref()));
-                pick_auto = true;
+                pick_dismissed_row = Some(layout.focus.row);
             }
-            dirty = true;
-        }
-        if pick_auto && !strip_empty {
-            dir_pick = None;
-            pick_auto = false;
             dirty = true;
         }
         let show_hud = hud_active;
@@ -1628,9 +1524,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                 if let Some(plan) = &hud_plan {
                     paint_center_minimap(&mut frame, cols, rows, &layout, plan, &pal, &hud_facts);
                 }
-            }
-            if let Some(pick) = &dir_pick {
-                draw_dir_picker(&mut frame, cols, rows, pick, &pal);
             }
             if quit_confirm {
                 draw_quit_confirm(&mut frame, cols, rows, layout_pane_count(&layout), &pal);

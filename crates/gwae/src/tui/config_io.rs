@@ -11,24 +11,6 @@ use gwae_term::TermGrid;
 #[cfg(unix)]
 use super::pty::PtyPane;
 
-pub(crate) fn write_agent_dir(path: &std::path::Path, dir: &str) -> Result<(), String> {
-    let text = std::fs::read_to_string(path).unwrap_or_default();
-    let out =
-        crate::agent::set_scalar_text(&text, "agent_dir", &crate::agent::toml_string_pub(dir));
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(path, out).map_err(|e| e.to_string())
-}
-
-pub(crate) fn write_harness_dir(
-    path: &std::path::Path,
-    _harness: &str,
-    dir: &str,
-) -> Result<(), String> {
-    write_agent_dir(path, dir)
-}
-
 #[cfg(unix)]
 pub(crate) fn perform_reload(
     layout: &Layout,

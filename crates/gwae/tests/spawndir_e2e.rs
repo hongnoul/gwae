@@ -103,21 +103,6 @@ impl Session {
         String::from_utf8_lossy(&out).into_owned()
     }
 
-    fn drain_until(&self, needle: &str, timeout: Duration) -> String {
-        let deadline = std::time::Instant::now() + timeout;
-        let mut out = Vec::new();
-        while std::time::Instant::now() < deadline {
-            if let Ok(b) = self.rx.recv_timeout(Duration::from_millis(200)) {
-                out.extend_from_slice(&b);
-                let s = String::from_utf8_lossy(&out);
-                if s.contains(needle) {
-                    return s.into_owned();
-                }
-            }
-        }
-        String::from_utf8_lossy(&out).into_owned()
-    }
-
     fn kill(self) {
         drop(self);
     }
@@ -165,9 +150,6 @@ fn probe_result(root: &Path, name: &str) -> String {
 }
 
 const OPT_D: &[u8] = b"\x1bd";
-const OPT_S: &[u8] = b"\x1bs";
-const DOWN: &[u8] = b"\x1b[B";
-const ENTER: &[u8] = b"\r";
 
 #[test]
 fn a_pane_inherits_gwae_cwd_when_nothing_is_configured() {
@@ -250,361 +232,6 @@ fn a_missing_agent_dir_still_opens_the_pane() {
     assert!(
         got.ends_with("fallback-marker"),
         "a bad agent_dir must never stop a pane from opening; got {got:?}"
-    );
-    s.kill();
-}
-
-#[test]
-fn the_picker_finds_projects_by_marker_whatever_the_layout() {
-    let root = temp_root();
-    std::fs::create_dir_all(root.join("wherever/alpha-proj/.git")).unwrap();
-    std::fs::create_dir_all(root.join("Documents/clients/beta-proj/.hg")).unwrap();
-    std::fs::create_dir_all(root.join("wherever/plain-dir")).unwrap();
-    let mut s = Session::start(&root, "", "sleep 60", &root, &[]);
-    let _ = s.drain();
-    s.send(OPT_D);
-    let out = s.drain_until("alpha-proj", Duration::from_secs(8));
-    assert!(
-        out.contains("alpha-proj") && out.contains("beta-proj"),
-        "⌥+d should discover projects by marker, whatever the layout; got:\n{out}"
-    );
-    assert!(
-        out.contains("\u{258f}"),
-        "and the panel should name itself; got:\n{out}"
-    );
-    assert!(
-        !out.contains("plain-dir"),
-        "a directory with no project marker is not an initial suggestion; got:\n{out}"
-    );
-    s.send(b"plain-dir");
-    let filtered = s.drain_until("~/wherever/plain-dir", Duration::from_secs(8));
-    assert!(
-        filtered.contains("~/wherever/plain-dir"),
-        "ordinary directories should be searchable by name; got:\n{filtered}"
-    );
-    s.kill();
-}
-
-#[test]
-fn picking_a_directory_moves_the_next_pane_there() {
-    let root = temp_root();
-    std::fs::create_dir_all(root.join("some/where/picked-proj/.git")).unwrap();
-    let mut s = Session::start(&root, "", "sleep 60", &root, &[]);
-    let _ = s.drain();
-    s.send(OPT_D);
-    let _ = s.drain_until("picked-proj", Duration::from_secs(8));
-    s.send(b"picked");
-    let filtered = s.drain_until("picked-proj", Duration::from_secs(8));
-    assert!(
-        filtered.contains("picked-proj"),
-        "typing should filter to the match; got:\n{filtered}"
-    );
-    s.send(ENTER);
-    let _ = s.drain();
-    s.send(b"\x1b\r");
-    let _ = s.drain();
-    s.send(format!("pwd > {}\r", root.join("after").display()).as_bytes());
-    let got = probe_result(&root, "after");
-    assert!(
-        got.ends_with("picked-proj"),
-        "panes spawned after the pick should start there; got {got:?}"
-    );
-    s.kill();
-}
-
-#[test]
-fn typing_a_name_and_pressing_enter_lands_in_the_repo_not_a_namesake_folder() {
-    let root = temp_root();
-    std::fs::create_dir_all(root.join("git/.git")).unwrap();
-    std::fs::create_dir_all(root.join("git/hwatu/.git")).unwrap();
-    std::fs::create_dir_all(root.join("git/hwatu/src")).unwrap();
-    std::fs::create_dir_all(root.join("Documents/notes/hwatu")).unwrap();
-    let mut s = Session::start(&root, "", "sleep 60", &root, &[]);
-    let _ = s.drain();
-    s.send(OPT_D);
-    let listed = s.drain_until("~/git/hwatu", Duration::from_secs(8));
-    assert!(
-        listed.contains("~/git/hwatu"),
-        "a repo inside a repo is still an initial suggestion; got:\n{listed}"
-    );
-    let _ = s.drain();
-    s.send(b"hwatu");
-    let _ = s.drain();
-    s.send(ENTER);
-    let drilled = s.drain_until("~/git/hwatu/src", Duration::from_secs(8));
-    assert!(
-        drilled.contains("~/git/hwatu/src"),
-        "the first enter opens the repo, not ~/Documents/notes/hwatu; got:\n{drilled}"
-    );
-    s.send(ENTER);
-    let _ = s.drain();
-    s.send(b"\x1b\r");
-    let _ = s.drain();
-    s.send(format!("pwd > {}\r", root.join("after").display()).as_bytes());
-    let got = probe_result(&root, "after");
-    assert!(
-        got.ends_with("git/hwatu"),
-        "enter should take the repo, not ~/Documents/notes/hwatu; got {got:?}"
-    );
-    let hist =
-        std::fs::read_to_string(root.join("state/gwae/spawn-history.json")).unwrap_or_default();
-    assert!(
-        hist.contains("git/hwatu") && hist.contains("\"hwatu\""),
-        "the pick and its query are remembered; got {hist:?}"
-    );
-    s.kill();
-}
-
-fn lucky_root() -> PathBuf {
-    let root = temp_root();
-    for d in [
-        "git/.git",
-        "git/hwatu/.git",
-        "git/hwatu/docs",
-        "git/hwatu/src",
-        "Documents/notes/hwatu",
-    ] {
-        std::fs::create_dir_all(root.join(d)).unwrap();
-    }
-    root
-}
-
-fn spawn_and_probe(s: &mut Session, root: &Path) -> String {
-    let _ = s.drain();
-    s.send(b"\x1b\r");
-    let _ = s.drain();
-    s.send(format!("pwd > {}\r", root.join("after").display()).as_bytes());
-    probe_result(root, "after")
-}
-
-#[test]
-fn after_the_lucky_enter_j_and_k_walk_the_subdirectories() {
-    let root = lucky_root();
-    let mut s = Session::start(&root, "", "sleep 60", &root, &[]);
-    let _ = s.drain();
-    s.send(OPT_D);
-    let _ = s.drain_until("~/git/hwatu", Duration::from_secs(8));
-    let _ = s.drain();
-    s.send(b"hwatu");
-    let _ = s.drain();
-    s.send(ENTER);
-    let locked = s.drain_until("~/git/hwatu/docs", Duration::from_secs(8));
-    assert!(
-        locked.contains("~/git/hwatu/docs"),
-        "enter locks in the repo and lists its subdirectories; got:\n{locked}"
-    );
-    let _ = s.drain();
-    s.send(b"j");
-    let _ = s.drain();
-    s.send(b"j");
-    let _ = s.drain();
-    s.send(ENTER);
-    let got = spawn_and_probe(&mut s, &root);
-    assert!(
-        got.ends_with("git/hwatu/src"),
-        "j moves down the subdirectory list instead of typing; got {got:?}"
-    );
-    s.kill();
-}
-
-#[test]
-fn tab_cycles_to_the_next_suggestion() {
-    let root = lucky_root();
-    let mut s = Session::start(&root, "", "sleep 60", &root, &[]);
-    let _ = s.drain();
-    s.send(OPT_D);
-    let _ = s.drain_until("~/git/hwatu", Duration::from_secs(8));
-    let _ = s.drain();
-    s.send(b"hwatu");
-    let _ = s.drain();
-    s.send(b"\t");
-    let _ = s.drain();
-    s.send(ENTER);
-    let got = spawn_and_probe(&mut s, &root);
-    assert!(
-        got.ends_with("Documents/notes/hwatu"),
-        "tab moves past the lucky suggestion to the next one; got {got:?}"
-    );
-    s.kill();
-}
-
-#[test]
-fn enter_on_no_match_searches_deeper_then_picks() {
-    let root = temp_root();
-    std::fs::create_dir_all(root.join("a/b/c/d/e/f/buried-deep")).unwrap();
-    let mut s = Session::start(&root, "", "sleep 60", &root, &[]);
-    let _ = s.drain();
-    s.send(OPT_D);
-    let _ = s.drain();
-    s.send(b"buried");
-    let none = s.drain_until("deeper", Duration::from_secs(8));
-    assert!(
-        none.contains("search deeper"),
-        "an empty list offers a deeper search; got:\n{none}"
-    );
-    s.send(ENTER);
-    let found = s.drain_until("buried-deep", Duration::from_secs(8));
-    assert!(
-        found.contains("buried-deep"),
-        "enter on no match should search past the normal depth; got:\n{found}"
-    );
-    s.send(ENTER);
-    let _ = s.drain();
-    s.send(b"\x1b\r");
-    let _ = s.drain();
-    s.send(format!("pwd > {}\r", root.join("after").display()).as_bytes());
-    let got = probe_result(&root, "after");
-    assert!(
-        got.ends_with("f/buried-deep"),
-        "the second enter picks the deep match; got {got:?}"
-    );
-    s.kill();
-}
-
-#[test]
-fn the_picker_finds_a_directory_scaffolded_by_an_agent_in_the_same_session() {
-    assert_same_session_scaffold_is_pickable("fresh-scaffold", "/fresh-scaffold");
-}
-
-#[test]
-fn the_picker_keeps_long_scaffold_paths_visible_and_spawns_in_the_full_path() {
-    assert_same_session_scaffold_is_pickable(
-        &format!("{}/fresh-scaffold", "long-parent-".repeat(10)),
-        "/fresh-scaffold",
-    );
-}
-
-fn assert_same_session_scaffold_is_pickable(relative: &str, visible_label: &str) {
-    let root = temp_root();
-    std::fs::create_dir_all(root.join("workspace/.git")).unwrap();
-    std::fs::create_dir_all(root.join("search-elsewhere")).unwrap();
-    let mut s = Session::start(
-        &root,
-        "agent = \"/bin/sh\"\nagent_dir = \"~/workspace\"\nagent_dir_roots = [\"~/search-elsewhere\"]\n",
-        "sleep 60",
-        &root,
-        &[],
-    );
-    let _ = s.drain();
-    s.send(OPT_D);
-    assert!(s
-        .drain_until("\u{258f}", Duration::from_secs(8))
-        .contains("\u{258f}"));
-    s.send(b"\x1b");
-    let _ = s.drain();
-
-    s.send(b"\x1b;");
-    let _ = s.drain();
-    s.send(
-        format!("mkdir -p '{relative}' && printf ready > \"$HOME/scaffold-ready\"\r").as_bytes(),
-    );
-    assert_eq!(probe_result(&root, "scaffold-ready"), "ready");
-    let scaffold = root.join("workspace").join(relative);
-    assert!(scaffold.is_dir());
-
-    s.send(OPT_D);
-    let _ = s.drain_until("\u{258f}", Duration::from_secs(8));
-    s.send(b"fresh-scaffold");
-    let out = s.drain_until(visible_label, Duration::from_secs(8));
-    assert!(
-        out.contains(visible_label),
-        "a scaffold created by this session's agent must be searchable by name; got:\n{out}"
-    );
-    s.send(ENTER);
-    let _ = s.drain();
-    s.send(b"\x1b\r");
-    let _ = s.drain();
-    s.send(b"pwd > \"$HOME/after-scaffold\"\r");
-    let got = probe_result(&root, "after-scaffold");
-    assert_eq!(
-        PathBuf::from(got),
-        scaffold.canonicalize().unwrap(),
-        "the next pane must actually start in the scaffolded directory"
-    );
-    s.kill();
-}
-
-#[test]
-fn saving_from_the_picker_writes_agent_dir_to_the_config() {
-    let root = temp_root();
-    std::fs::create_dir_all(root.join("some/where/saved-proj/.git")).unwrap();
-    let cfg = root.join("gwae/gwae.toml");
-    let mut s = Session::start(
-        &root,
-        "# my config\nstartup_panes = 1\n",
-        "sleep 60",
-        &root,
-        &[],
-    );
-    let _ = s.drain();
-    s.send(OPT_D);
-    let _ = s.drain_until("saved-proj", Duration::from_secs(8));
-    s.send(b"saved");
-    let filtered = s.drain_until("saved-proj", Duration::from_secs(8));
-    assert!(
-        filtered.contains("saved-proj"),
-        "filtering should keep the match; got:\n{filtered}"
-    );
-    s.send(OPT_S);
-    let _ = s.drain();
-    let text = std::fs::read_to_string(&cfg).expect("config still readable");
-    assert!(
-        text.contains("agent_dir = "),
-        "the pick should be persisted; got:\n{text}"
-    );
-    assert!(
-        text.contains("saved-proj"),
-        "with the directory that was highlighted; got:\n{text}"
-    );
-    assert!(
-        text.contains("# my config") && text.contains("startup_panes = 1"),
-        "and the rest of the file must survive; got:\n{text}"
-    );
-    s.kill();
-}
-
-#[test]
-fn escape_cancels_the_picker_without_changing_anything() {
-    let root = temp_root();
-    std::fs::create_dir_all(root.join("some/where/other-proj/.git")).unwrap();
-    let start = root.join("start-marker");
-    std::fs::create_dir_all(&start).unwrap();
-    let mut s = Session::start(&root, "", "sleep 60", &start, &[]);
-    let _ = s.drain();
-    s.send(OPT_D);
-    let _ = s.drain();
-    s.send(DOWN);
-    let _ = s.drain();
-    s.send(b"\x1b");
-    let _ = s.drain();
-    s.send(b"\x1b\r");
-    let _ = s.drain();
-    s.send(format!("pwd > {}\r", root.join("after").display()).as_bytes());
-    let got = probe_result(&root, "after");
-    assert!(
-        got.ends_with("start-marker"),
-        "esc must leave the spawn dir alone; got {got:?}"
-    );
-    s.kill();
-}
-
-#[test]
-fn native_paste_puts_a_path_into_the_picker_filter() {
-    let root = temp_root();
-    std::fs::create_dir_all(root.join("some/where/proj-alpha/.git")).unwrap();
-    let mut s = Session::start(&root, "", "sleep 60", &root, &[]);
-    let _ = s.drain();
-    s.send(OPT_D);
-    let _ = s.drain_until("\u{258f}", Duration::from_secs(8));
-    s.send(b"\x1b[200~zznativeword\rignored-second-line\x1b[201~");
-    let out = s.drain_until("zznativeword", Duration::from_secs(8));
-    assert!(
-        out.contains("zznativeword"),
-        "native paste must update the filter: {out}"
-    );
-    assert!(
-        !out.contains("ignored-second-line"),
-        "only the first path belongs in the filter: {out}"
     );
     s.kill();
 }
@@ -718,12 +345,18 @@ fn a_shell_split_after_a_cd_opens_in_the_focused_cwd() {
 }
 
 #[test]
-fn a_fresh_hatchery_pick_beats_the_focused_cwd_until_focus_moves() {
+fn option_d_spawns_in_the_explorer_pick_and_other_panes_keep_their_cwd() {
     let root = temp_root();
     let repo = root.join("cd-repo");
     std::fs::create_dir_all(&repo).unwrap();
-    std::fs::create_dir_all(root.join("some/where/hatch-proj/.git")).unwrap();
-    let mut s = Session::start(&root, "", "sh", &root, &[]);
+    let hatch = root.join("some/where/hatch-proj");
+    std::fs::create_dir_all(&hatch).unwrap();
+    std::fs::write(hatch.join("notes.txt"), "").unwrap();
+    let config = format!(
+        "[empty_strip]\ncommand = \"sh -c 'echo {}/notes.txt > $GWAE_CHOOSER_FILE'\"\nthen = \"shell\"\n",
+        hatch.display()
+    );
+    let mut s = Session::start(&root, &config, "sh", &root, &[]);
     let _ = s.drain();
     let moved = root.join("moved-ok");
     s.send(format!("cd '{}' && touch '{}'\r", repo.display(), moved.display()).as_bytes());
@@ -736,18 +369,13 @@ fn a_fresh_hatchery_pick_beats_the_focused_cwd_until_focus_moves() {
         std::thread::sleep(Duration::from_millis(100));
     }
     s.send(OPT_D);
-    let _ = s.drain_until("hatch-proj", Duration::from_secs(8));
-    s.send(b"hatch-proj");
-    let _ = s.drain_until("hatch-proj", Duration::from_secs(8));
-    s.send(ENTER);
-    let _ = s.drain();
-    s.send(b"\x1b\r");
+    std::thread::sleep(Duration::from_millis(1500));
     let _ = s.drain();
     s.send(format!("pwd > {}\r", root.join("first").display()).as_bytes());
     let got = probe_result(&root, "first");
     assert!(
         got.ends_with("hatch-proj"),
-        "a spawn right after the pick, from the same pane, must use the pick; got {got:?}"
+        "option d opens a pane in the picked file's dir; got {got:?}"
     );
     s.send(b"\x1bh");
     let _ = s.drain();
@@ -757,7 +385,7 @@ fn a_fresh_hatchery_pick_beats_the_focused_cwd_until_focus_moves() {
     let got = probe_result(&root, "second");
     assert!(
         got.ends_with("cd-repo"),
-        "after focus moved, spawns follow the focused pane's cwd again; got {got:?}"
+        "spawns from the original pane still follow its cwd; got {got:?}"
     );
     s.kill();
 }

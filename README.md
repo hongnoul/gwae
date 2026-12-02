@@ -44,7 +44,7 @@ brew install hongnoul/tap/gwae
 | Feature | Default | What it does |
 | ------- | --- | ------------ |
 | Heads-up&nbsp;display | hold ⌥ | A map of every pane, shown while ⌥ is held; click a tile to focus it |
-| Hatchery | ⌥+d | Opens the spawn-directory picker to choose where the next pane process starts |
+| Explorer | ⌥+d | Runs your file explorer (yazi by default, `[empty_strip] command`) beside focus; opening a file spawns the agent in its directory. Empty strips run it automatically |
 | Spawn&nbsp;command | `gwae spawn -- <cmd>` | Opens a shell pane beside focus in the running gwae and types the command into it |
 | Drag&nbsp;to&nbsp;copy | drag | Left-drag selects and copies on release via pbcopy with OSC 52 fallback for remote sessions |
 
@@ -87,7 +87,7 @@ scrolling right while every pane keeps its width.
 only after these work.
 5. Agents: have me press ⌥+; to spawn an agent (first press asks for the
 command and saves it as `agent`). Confirm Cmd+V pastes text into the pane
-(native terminal paste). Mention ⌥+d (spawn directory) and gwae run
+(native terminal paste). Mention ⌥+d (explorer, spawns the agent where you open a file) and gwae run
 "claude" (CLI start) after.
 6. History: have me press ⌥ plus the up and down arrows to scroll the
 focused pane's history (add Shift for a bigger jump). Then have me

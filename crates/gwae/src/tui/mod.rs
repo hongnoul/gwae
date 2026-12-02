@@ -24,7 +24,7 @@ mod app;
 pub use app::run_tui;
 
 mod chrome;
-mod pickers;
+mod quit_confirm;
 mod render;
 
 #[cfg(unix)]
@@ -32,7 +32,7 @@ pub(crate) use chrome::BuildPill;
 pub(crate) use chrome::{
     draw_center_hud, hud_pane_at, paint_center_minimap, plan_center_minimap, HudFacts, HudPlan,
 };
-pub(crate) use pickers::{draw_dir_picker, draw_quit_confirm, DirPicker};
+pub(crate) use quit_confirm::draw_quit_confirm;
 #[cfg(test)]
 #[cfg(unix)]
 pub(crate) use render::render_frame;
@@ -43,10 +43,8 @@ mod input;
 
 #[cfg(unix)]
 pub(crate) use config_io::perform_reload;
-pub(crate) use config_io::write_harness_dir;
 pub(crate) use input::{
-    apply_native_option, focused_pane, handle_key, is_alt_modifier, layout_pane_count,
-    picker_paste_query, Cmd,
+    apply_native_option, focused_pane, handle_key, is_alt_modifier, layout_pane_count, Cmd,
 };
 
 mod platform;
@@ -82,7 +80,7 @@ mod shell;
 mod title;
 
 use shell::agent_gateway_cmd;
-pub use shell::{default_shell, shell_split};
+pub use shell::default_shell;
 use title::emit_title;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

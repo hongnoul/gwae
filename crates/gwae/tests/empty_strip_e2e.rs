@@ -143,179 +143,46 @@ fn screen(s: &Session) -> Vec<String> {
 }
 
 #[test]
-fn an_empty_strip_opens_the_spawn_dir_picker_and_enter_spawns_into_it() {
-    let mut s = Session::start("");
-    std::thread::sleep(Duration::from_millis(800));
-    let _ = s.drain();
-    std::fs::create_dir_all(s.dir.join("aprojects")).expect("subdir");
-    s.send(b"\x1bj");
-    std::thread::sleep(Duration::from_millis(400));
-    let _ = s.drain();
-    let shown = screen(&s);
-    assert!(
-        shown.iter().any(|r| r.contains("\u{258f}")),
-        "empty strip shows the spawn dir picker, got {shown:#?}"
-    );
-    s.send(b"aprojects\r");
-    std::thread::sleep(Duration::from_millis(800));
-    let _ = s.drain();
-    let shown = screen(&s);
-    assert!(
-        !shown.iter().any(|r| r.contains("\u{258f}")),
-        "enter closes the picker, got {shown:#?}"
-    );
-    assert!(
-        shown.iter().any(|r| r.contains('╭')),
-        "a pane was spawned into the strip, got {shown:#?}"
-    );
-}
-
-#[test]
-fn escape_dismisses_the_strip_picker_and_option_k_leaves_the_strip() {
+fn without_a_command_or_yazi_an_empty_strip_just_stays_empty() {
     let mut s = Session::start("");
     std::thread::sleep(Duration::from_millis(800));
     let _ = s.drain();
     s.send(b"\x1bj");
-    std::thread::sleep(Duration::from_millis(400));
-    let _ = s.drain();
-    s.send(b"\x1b");
-    std::thread::sleep(Duration::from_millis(400));
+    std::thread::sleep(Duration::from_millis(600));
     let _ = s.drain();
     let shown = screen(&s);
-    assert!(
-        !shown.iter().any(|r| r.contains("\u{258f}")),
-        "esc dismisses the picker for this strip, got {shown:#?}"
-    );
     assert!(
         !shown.iter().any(|r| r.contains('╭')),
-        "an empty strip has no pane frame, got {shown:#?}"
+        "nothing runs in the empty strip, got {shown:#?}"
     );
     s.send(b"\x1bk");
     std::thread::sleep(Duration::from_millis(400));
     let _ = s.drain();
-    s.send(b"\x1bj");
-    std::thread::sleep(Duration::from_millis(400));
-    let _ = s.drain();
-    let shown = screen(&s);
     assert!(
-        shown.iter().any(|r| r.contains("\u{258f}")),
-        "re-entering the strip opens the picker again, got {shown:#?}"
+        screen(&s).iter().any(|r| r.contains('╭')),
+        "option k leaves the strip"
     );
 }
 
 #[test]
-fn option_j_on_the_last_empty_strip_keeps_the_picker() {
-    let mut s = Session::start("");
-    std::thread::sleep(Duration::from_millis(800));
-    let _ = s.drain();
-    s.send(b"\x1bj");
-    std::thread::sleep(Duration::from_millis(400));
-    let _ = s.drain();
-    s.send(b"\x1bj");
-    std::thread::sleep(Duration::from_millis(400));
-    let _ = s.drain();
-    let shown = screen(&s);
-    assert!(
-        shown.iter().any(|r| r.contains("\u{258f}")),
-        "option j past the empty strip is ignored, got {shown:#?}"
+fn option_d_runs_the_command_in_the_current_strip_and_spawns_there() {
+    let mut s = Session::start(
+        "agent = \"echo AGENT_AT_$PWD\"\n[empty_strip]\ncommand = \"sh -c 'sleep 1; mkdir -p chosen; touch chosen/f; echo $PWD/chosen/f > $GWAE_CHOOSER_FILE'\"\n",
     );
-}
-
-#[test]
-fn option_h_and_l_on_an_empty_strip_keep_the_picker() {
-    let mut s = Session::start("");
     std::thread::sleep(Duration::from_millis(800));
-    let _ = s.drain();
-    s.send(b"\x1bj");
-    std::thread::sleep(Duration::from_millis(400));
-    let _ = s.drain();
-    for key in [b"\x1bh", b"\x1bl"] {
-        s.send(key);
-        std::thread::sleep(Duration::from_millis(400));
-        let _ = s.drain();
-        let shown = screen(&s);
-        assert!(
-            shown.iter().any(|r| r.contains("\u{258f}")),
-            "{key:?} on an empty strip is ignored, got {shown:#?}"
-        );
-    }
-}
-
-#[test]
-fn kitty_escape_dismisses_the_strip_picker() {
-    let mut s = Session::start("");
-    std::thread::sleep(Duration::from_millis(800));
-    let _ = s.drain();
-    s.send(b"\x1b[106;3u");
-    std::thread::sleep(Duration::from_millis(400));
-    let _ = s.drain();
-    assert!(
-        screen(&s).iter().any(|r| r.contains("\u{258f}")),
-        "picker opens"
-    );
-    s.send(b"\x1b[27u");
-    std::thread::sleep(Duration::from_millis(400));
-    let _ = s.drain();
-    let shown = screen(&s);
-    assert!(
-        !shown.iter().any(|r| r.contains("\u{258f}")),
-        "kitty esc dismisses the picker, got {shown:#?}"
-    );
-}
-
-#[test]
-fn escape_dismisses_a_manually_reopened_strip_picker() {
-    let mut s = Session::start("");
-    std::thread::sleep(Duration::from_millis(800));
-    let _ = s.drain();
-    s.send(b"\x1bj");
-    std::thread::sleep(Duration::from_millis(400));
-    let _ = s.drain();
-    s.send(b"\x1b");
-    std::thread::sleep(Duration::from_millis(400));
     let _ = s.drain();
     s.send(b"\x1bd");
-    std::thread::sleep(Duration::from_millis(400));
-    let _ = s.drain();
     assert!(
-        screen(&s).iter().any(|r| r.contains("\u{258f}")),
-        "picker reopened"
+        wait_for(&mut s, "/chosen"),
+        "option d picks and spawns the agent in the chosen dir, got {:#?}",
+        screen(&s)
     );
-    s.send(b"\x1b");
-    std::thread::sleep(Duration::from_millis(400));
-    let _ = s.drain();
-    let shown = screen(&s);
+    assert!(flat(&s).contains("AGENT_AT_"));
+    let top = screen(&s)[0].clone();
     assert!(
-        !shown.iter().any(|r| r.contains("\u{258f}")),
-        "esc dismisses the manually opened picker, got {shown:#?}"
+        top.contains('┬'),
+        "the agent joins the current strip next to the existing pane, got {top:?}"
     );
-}
-
-#[test]
-fn option_k_leaves_the_strip_while_the_picker_is_open() {
-    let mut s = Session::start("");
-    std::thread::sleep(Duration::from_millis(800));
-    let _ = s.drain();
-    for (down, up) in [
-        (&b"\x1bj"[..], &b"\x1bk"[..]),
-        (b"\x1b[106;3u", b"\x1b[107;3u"),
-    ] {
-        s.send(down);
-        std::thread::sleep(Duration::from_millis(400));
-        let _ = s.drain();
-        assert!(
-            screen(&s).iter().any(|r| r.contains("\u{258f}")),
-            "picker opens"
-        );
-        s.send(up);
-        std::thread::sleep(Duration::from_millis(400));
-        let _ = s.drain();
-        let shown = screen(&s);
-        assert!(
-            !shown.iter().any(|r| r.contains("\u{258f}")),
-            "option k leaves the empty strip, got {shown:#?}"
-        );
-    }
 }
 
 fn flat(s: &Session) -> String {
@@ -372,7 +239,10 @@ fn a_chosen_file_runs_then_in_its_directory() {
         screen(&s)
     );
     let joined = flat(&s);
-    assert!(joined.contains("/deep:/"), "cwd is the file's parent: {joined}");
+    assert!(
+        joined.contains("/deep:/"),
+        "cwd is the file's parent: {joined}"
+    );
 }
 
 #[test]
@@ -389,9 +259,18 @@ fn quitting_the_command_without_a_choice_deletes_the_strip_and_lands_on_the_one_
     std::thread::sleep(Duration::from_millis(2500));
     let _ = s.drain();
     let shown = screen(&s);
-    assert!(!shown.iter().any(|r| r.contains("\u{258f}")), "no picker, got {shown:#?}");
-    assert!(!flat(&s).contains("STRIP_CMD"), "the command pane is gone, got {shown:#?}");
-    assert!(flat(&s).contains("UPPER_STRIP"), "focus resolves to the strip above, got {shown:#?}");
+    assert!(
+        !shown.iter().any(|r| r.contains("\u{258f}")),
+        "no picker, got {shown:#?}"
+    );
+    assert!(
+        !flat(&s).contains("STRIP_CMD"),
+        "the command pane is gone, got {shown:#?}"
+    );
+    assert!(
+        flat(&s).contains("UPPER_STRIP"),
+        "focus resolves to the strip above, got {shown:#?}"
+    );
     std::thread::sleep(Duration::from_millis(1500));
     let _ = s.drain();
     assert!(

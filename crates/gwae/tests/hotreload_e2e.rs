@@ -472,32 +472,22 @@ fn a_multi_pane_layout_survives_a_reload() {
 #[test]
 fn a_picked_spawn_directory_survives_a_reload() {
     let mut s = Session::start("sh -i");
-    std::fs::create_dir_all(s.dir.join("wherever/picked-proj/.git")).expect("project");
-
-    s.writer.write_all(b"\x1bd").expect("open picker");
-    s.writer.flush().expect("flush");
-    std::thread::sleep(Duration::from_secs(2));
-    let deadline = Instant::now() + Duration::from_secs(8);
-    while Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(200));
-        let snap = s.screen();
-        if snap.contains("picked-proj") {
-            break;
-        }
-    }
-    s.writer.write_all(b"picked").expect("filter");
-    s.writer.flush().expect("flush");
+    let proj = s.dir.join("wherever/picked-proj");
+    std::fs::create_dir_all(&proj).expect("project");
+    std::fs::write(proj.join("notes.txt"), "").expect("file");
+    std::fs::write(
+        s.dir.join("gwae/gwae.toml"),
+        format!(
+            "[empty_strip]\ncommand = \"sh -c 'echo {}/notes.txt > $GWAE_CHOOSER_FILE'\"\nthen = \"none\"\n",
+            proj.display()
+        ),
+    )
+    .expect("explorer config");
     std::thread::sleep(Duration::from_millis(1500));
-    let deadline2 = Instant::now() + Duration::from_secs(4);
-    while Instant::now() < deadline2 {
-        std::thread::sleep(Duration::from_millis(100));
-        if s.screen().contains("picked-proj") {
-            break;
-        }
-    }
-    s.writer.write_all(b"\r").expect("choose");
+
+    s.writer.write_all(b"\x1bd").expect("open explorer");
     s.writer.flush().expect("flush");
-    std::thread::sleep(Duration::from_secs(2));
+    std::thread::sleep(Duration::from_secs(3));
 
     s.trigger_reload();
     std::thread::sleep(Duration::from_secs(6));

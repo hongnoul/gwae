@@ -30,6 +30,6 @@ keybinds (all ⌥ chords; Shift variants noted):
 - new column: ⌥+Enter; split below: ⌥+b
 - new agent: ⌥+;; open a command beside focus: `gwae spawn -- <cmd>`
 - cycle width: ⌥+r; full width: ⌥+f; kill pane: ⌥+q; force quit: ⌥+Shift+q
-- spawn dir: ⌥+d; scrollback: ⌥+up/down
+- explorer (spawn where you open a file): ⌥+d; scrollback: ⌥+up/down
 - help: ⌥+/; quit: ⌥+Shift+q in the confirm dialog
 ```

@@ -55,7 +55,7 @@ pub(crate) enum Cmd {
     Act(Action),
     ScrollBack(i32),
     Input(Vec<u8>),
-    DirPick,
+    Explore,
     ToggleHud,
     Quit,
     None,
@@ -188,7 +188,7 @@ pub(crate) fn handle_key(ev: &KeyEvent) -> Option<Cmd> {
 
             Char('\u{153}') => return Some(Cmd::Act(Action::KillPane)),
             Char('\u{192}') => return Some(Cmd::Act(Action::ToggleFullWidth)),
-            Char('\u{2202}') => return Some(Cmd::DirPick),
+            Char('\u{2202}') => return Some(Cmd::Explore),
             Char('\u{222b}') => return Some(Cmd::Act(Action::SplitBelow)),
             Char('\u{f7}') => return Some(Cmd::ToggleHud),
             _ => {}
@@ -243,7 +243,7 @@ pub(crate) fn handle_key(ev: &KeyEvent) -> Option<Cmd> {
                     Some(Action::KillPane)
                 }
             }
-            'd' => return Some(Cmd::DirPick),
+            'd' => return Some(Cmd::Explore),
             '/' | '?' => return Some(Cmd::ToggleHud),
             _ => None,
         };
@@ -272,40 +272,6 @@ pub(crate) fn handle_key(ev: &KeyEvent) -> Option<Cmd> {
         return Some(Cmd::Act(Action::NewColumn));
     }
     Some(Cmd::Input(key_bytes(ev)))
-}
-
-pub(crate) fn picker_step(ev: &KeyEvent) -> Option<i32> {
-    use KeyCode::*;
-    match ev.code {
-        Up => Some(-1),
-        Down => Some(1),
-        Char('\u{2206}') => Some(1),
-        Char('\u{2da}') => Some(-1),
-        Char(c) => {
-            let lc = c.to_ascii_lowercase();
-            let alt = ev.modifiers.contains(KeyModifiers::ALT);
-            let ctrl = ev.modifiers.contains(KeyModifiers::CONTROL);
-            if !alt && !ctrl {
-                return None;
-            }
-            match lc {
-                'j' => Some(1),
-                'k' => Some(-1),
-                'n' if ctrl || alt => Some(1),
-                'p' if ctrl || alt => Some(-1),
-                _ => None,
-            }
-        }
-        _ => None,
-    }
-}
-
-pub(crate) fn picker_paste_query(text: &str) -> String {
-    text.trim()
-        .split(['\r', '\n'])
-        .next()
-        .unwrap_or("")
-        .to_string()
 }
 
 pub(crate) fn layout_pane_count(layout: &Layout) -> usize {
@@ -717,7 +683,7 @@ mod tests {
         let expect = |e: Effect| -> Option<Cmd> {
             Some(match e {
                 Effect::Act(a) => Cmd::Act(a),
-                Effect::DirPick => Cmd::DirPick,
+                Effect::Explore => Cmd::Explore,
                 Effect::ToggleHud => Cmd::ToggleHud,
                 Effect::Quit => Cmd::Quit,
                 Effect::ScrollBack(n) => Cmd::ScrollBack(n),
@@ -840,64 +806,6 @@ mod tests {
         assert!(crate::binds::BINDS
             .iter()
             .all(|b| { b.trigger != crate::binds::Trigger::Chord('v') && b.glyph != Some('√') }));
-    }
-
-    #[test]
-    fn picker_step_takes_modified_jk_and_arrows_but_not_bare_letters() {
-        assert_eq!(
-            picker_step(&KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)),
-            Some(-1)
-        );
-        assert_eq!(
-            picker_step(&KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)),
-            Some(1)
-        );
-        for (mods, key, want) in [
-            (KeyModifiers::CONTROL, 'j', 1),
-            (KeyModifiers::CONTROL, 'k', -1),
-            (KeyModifiers::CONTROL, 'n', 1),
-            (KeyModifiers::CONTROL, 'p', -1),
-            (KeyModifiers::ALT, 'j', 1),
-            (KeyModifiers::ALT, 'k', -1),
-        ] {
-            assert_eq!(
-                picker_step(&KeyEvent::new(KeyCode::Char(key), mods)),
-                Some(want),
-                "ctrl/alt {key:?} must step {want}"
-            );
-        }
-        assert_eq!(
-            picker_step(&KeyEvent::new(
-                KeyCode::Char('\u{2206}'),
-                KeyModifiers::NONE
-            )),
-            Some(1)
-        );
-        assert_eq!(
-            picker_step(&KeyEvent::new(KeyCode::Char('\u{2da}'), KeyModifiers::NONE)),
-            Some(-1)
-        );
-        for c in ['j', 'k', 'n', 'p', 's', 'x'] {
-            assert_eq!(
-                picker_step(&KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)),
-                None,
-                "bare {c} must type, not move"
-            );
-        }
-        assert_eq!(
-            picker_step(&KeyEvent::new(KeyCode::Char('s'), KeyModifiers::ALT)),
-            None,
-            "the dir-picker save chord is not nav"
-        );
-    }
-
-    #[test]
-    fn picker_paste_query_keeps_a_single_clean_path() {
-        assert_eq!(picker_paste_query("  ~/git/gwae  "), "~/git/gwae");
-        assert_eq!(picker_paste_query("~/a\n~/b\n"), "~/a");
-        assert_eq!(picker_paste_query("a\rb\n"), "a");
-        assert_eq!(picker_paste_query("~/a\r\n~/b\r\n"), "~/a");
-        assert!(picker_paste_query("  \n  ").is_empty());
     }
 
     #[test]

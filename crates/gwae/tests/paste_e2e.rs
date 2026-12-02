@@ -603,25 +603,6 @@ fn native_paste_cannot_confirm_quit_or_leak_to_the_pane() {
 }
 
 #[test]
-fn native_paste_in_directory_picker_only_updates_the_filter() {
-    let mut s = Session::start("");
-    s.send(b"\x1bd");
-    s.wait_for("directory picker", |s| s.shown().contains("\u{258f}"));
-    s.native_paste("zznativepath\nnot-a-second-path\n");
-    s.wait_for("pasted directory filter", |s| {
-        s.shown().contains("zznativepath")
-    });
-    assert!(!s.shown().contains("not-a-second-path"));
-    s.send(b"\x1b");
-    s.wait_for("picker closed", |s| !s.shown().contains("zznativepath"));
-    s.send(b"PASTE_DONE");
-    s.wait_for("normal input after closing picker", |s| {
-        s.file("received-paste").ends_with(b"PASTE_DONE")
-    });
-    assert_eq!(s.file("received-paste"), b"PASTE_DONE");
-}
-
-#[test]
 fn native_paste_delivers_into_a_plain_pane() {
     let mut s = Session::start("hello-paste");
     s.native_clipboard_paste();

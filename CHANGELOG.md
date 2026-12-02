@@ -7,9 +7,15 @@ changelog, updated per PR). The format is based on
 ## [Unreleased]
 
 ### Added
+- **⌥d opens your explorer instead of a built-in picker.** It runs the
+  `[empty_strip] command` beside the focused pane, and opening a file
+  spawns the agent in its directory. With no command set, gwae runs
+  `yazi --chooser-file` when yazi is installed. The built-in spawn dir
+  picker and its ranking, history and deep search are gone; `agent_dir`
+  and `--dir` still set the starting directory.
 - **Run any program in an empty strip.** `[empty_strip] command = "..."`
   runs that program (yazi, nvim, broot, a script) in a column when you land
-  on an empty strip, instead of the built-in spawn dir picker. It gets
+  on an empty strip. It gets
   `GWAE_CWD_FILE` and `GWAE_CHOOSER_FILE`; when it exits, the path it wrote
   (a file means its directory) becomes the spawn dir and `then` runs there
   (`agent`, `shell`, `none` or any command, with `GWAE_PICKED` and
@@ -26,14 +32,6 @@ changelog, updated per PR). The format is based on
   `prewarm_agent = false` to skip the hidden agent.
 
 ### Fixed
-- **Typing a name and pressing Enter in the spawn dir picker lands where
-  you meant.** Matches on the folder name now rank above matches buried in
-  the path, repos rank above notes folders with the same name, and every
-  word of a query counts (`jcode desk` finds `jcode-desktop`). Repos inside
-  a folder that is itself a repo show up again. The picker remembers which
-  directory each query picked and gives it back next time. Enter on an
-  empty list searches deeper before giving up, and relative paths resolve
-  against the current spawn dir.
 - **Holding `⌥+q` stops when released.** Queued repeats of the same chord
   are dropped after each kill, and a held kill never quits gwae through the
   last pane.

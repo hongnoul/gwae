@@ -54,9 +54,15 @@ impl Default for EmptyStrip {
     }
 }
 
+pub const DEFAULT_STRIP_COMMAND: &str = "yazi --chooser-file=\"$GWAE_CHOOSER_FILE\"";
+
+fn on_path(bin: &str) -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|d| d.join(bin).is_file()))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StripRun {
-    Picker,
     Nothing,
     Command(String),
 }
@@ -72,8 +78,8 @@ pub enum StripThen {
 impl EmptyStrip {
     pub fn run(&self) -> StripRun {
         match self.command.trim() {
-            "" | "picker" => StripRun::Picker,
-            "none" | "off" => StripRun::Nothing,
+            "" if on_path("yazi") => StripRun::Command(format!("exec {DEFAULT_STRIP_COMMAND}")),
+            "" | "none" | "off" => StripRun::Nothing,
             c => StripRun::Command(format!("exec {c}")),
         }
     }
@@ -503,22 +509,51 @@ mod tests {
     }
 
     #[test]
-    fn empty_strip_defaults_to_the_picker_and_takes_any_command() {
+    fn empty_strip_defaults_to_yazi_when_installed_and_takes_any_command() {
         let d = parse("");
-        assert_eq!(d.empty_strip.run(), StripRun::Picker);
+        let auto = if on_path("yazi") {
+            StripRun::Command(format!("exec {DEFAULT_STRIP_COMMAND}"))
+        } else {
+            StripRun::Nothing
+        };
+        assert_eq!(d.empty_strip.run(), auto);
         assert_eq!(d.empty_strip.then(), StripThen::Agent);
         assert_eq!(d.empty_strip.start_dir(), home_dir().filter(|h| h.is_dir()));
-        assert_eq!(parse("[empty_strip]\ncwd = \"spawn\"\n").empty_strip.start_dir(), None);
-        assert_eq!(d.empty_strip.width, Width::Preset(gwae_layout::Preset::Full));
+        assert_eq!(
+            parse("[empty_strip]\ncwd = \"spawn\"\n")
+                .empty_strip
+                .start_dir(),
+            None
+        );
+        assert_eq!(
+            d.empty_strip.width,
+            Width::Preset(gwae_layout::Preset::Full)
+        );
         let y = parse("[empty_strip]\ncommand = \"yazi --cwd-file=$GWAE_CWD_FILE\"\nwidth = \"half\"\nthen = \"nvim $GWAE_PICKED\"\n");
         assert_eq!(
             y.empty_strip.run(),
             StripRun::Command("exec yazi --cwd-file=$GWAE_CWD_FILE".into())
         );
-        assert_eq!(y.empty_strip.width, Width::Preset(gwae_layout::Preset::Half));
-        assert_eq!(y.empty_strip.then(), StripThen::Command("nvim $GWAE_PICKED".into()));
-        assert_eq!(parse("[empty_strip]\ncommand = \"none\"\nthen = \"shell\"\n").empty_strip.run(), StripRun::Nothing);
-        assert_eq!(parse("[empty_strip]\nthen = \"shell\"\n").empty_strip.then(), StripThen::Shell);
+        assert_eq!(
+            y.empty_strip.width,
+            Width::Preset(gwae_layout::Preset::Half)
+        );
+        assert_eq!(
+            y.empty_strip.then(),
+            StripThen::Command("nvim $GWAE_PICKED".into())
+        );
+        assert_eq!(
+            parse("[empty_strip]\ncommand = \"none\"\nthen = \"shell\"\n")
+                .empty_strip
+                .run(),
+            StripRun::Nothing
+        );
+        assert_eq!(
+            parse("[empty_strip]\nthen = \"shell\"\n")
+                .empty_strip
+                .then(),
+            StripThen::Shell
+        );
     }
 
     #[test]

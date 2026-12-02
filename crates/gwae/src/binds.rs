@@ -20,7 +20,7 @@ pub enum Group {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Effect {
     Act(Action),
-    DirPick,
+    Explore,
     ToggleHud,
     Quit,
     ScrollBack(i32),
@@ -181,8 +181,8 @@ pub const BINDS: &[Bind] = &[
         trigger: Trigger::Chord('d'),
         glyph: Some('\u{2202}'),
         group: Group::Panes,
-        desc: "spawn dir",
-        effect: Effect::DirPick,
+        desc: "explore",
+        effect: Effect::Explore,
     },
     Bind {
         trigger: Trigger::Prose(keys::paste_key()),
