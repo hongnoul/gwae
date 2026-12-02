@@ -171,9 +171,9 @@ pub(crate) fn draw_dir_picker(
         format!(" {} ", pick.query)
     };
     let bw = (cols as usize / 4)
-        .max(20)
+        .clamp(32, 48)
         .min((cols as usize).saturating_sub(2));
-    let bh = (shown.len().max(1) + 3).min((rows as usize).saturating_sub(2));
+    let bh = (bw / 2).min((rows as usize).saturating_sub(2));
     let rows_shown = bh.saturating_sub(3).max(1);
     if bw < 6 || (rows as usize) < bh + 2 {
         return;
