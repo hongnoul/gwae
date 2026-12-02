@@ -1,14 +1,3 @@
-//! Ghostty's `key = value` config format: read one key.
-//!
-//! Ghostty config is one setting per line, `#` comments, `=` separated,
-//! last assignment wins. Mirrors `kitty_conf` for kitty's space-separated
-//! format; both exist so focus advice can check what the terminal will
-//! actually load.
-
-/// Read one `key = value` setting out of a ghostty config's text.
-///
-/// The last assignment wins, matching ghostty's own precedence. Commented
-/// lines and lines without `=` are ignored.
 pub fn get(text: &str, key: &str) -> Option<String> {
     let mut found = None;
     for line in text.lines() {

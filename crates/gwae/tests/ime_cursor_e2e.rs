@@ -1,17 +1,3 @@
-//! End-to-end: the host terminal's real cursor is the anchor every OS input
-//! method (Hangul, Japanese, Chinese, dead-key accents) uses for its preedit
-//! overlay and candidate window — and screen readers speak the cell under it.
-//! gwae must park it on the focused pane's cursor cell, the same cursor
-//! contract tmux honors.
-//!
-//! The real executable runs under a host PTY; the host byte stream is fed to a
-//! VT emulator whose cursor position after each frame is exactly what the OS
-//! IME uses to place the composing text and the candidate window. Before this
-//! fix the host cursor was wherever the last diff run finished (typically the
-//! right edge), so composition painted over the frame. Set `GWAE_E2E_BIN` to
-//! replay against a pre-fix executable: both assertions fail there.
-
-// Unix-only end to end: drives a real PTY running sh syntax.
 #![cfg(unix)]
 
 use gwae_term::{Size, TermGrid, Vt100Grid};
@@ -28,9 +14,6 @@ const HOST: Size = Size {
 };
 const TIMEOUT: Duration = Duration::from_secs(15);
 
-// Echo stays ON and the read is noncanonical: every typed byte is echoed by
-// the inner tty immediately, so the pane's cursor advances per keystroke the
-// same way a shell prompt does under composition-committed input.
 const HELPER: &str = "#!/bin/sh\n\
     stty -icanon min 1 time 0\n\
     printf 'READY> '\n\
@@ -133,9 +116,6 @@ impl Session {
         }
     }
 
-    /// Pump host output until `ready` holds, then settle: keep pumping until
-    /// the stream stays quiet for 150ms so the *final* parked cursor position
-    /// of the last frame is measured, not a mid-paint position.
     fn wait_settled(&mut self, label: &str, ready: impl Fn(&Vt100Grid) -> bool) {
         let deadline = Instant::now() + TIMEOUT;
         while Instant::now() < deadline {
@@ -160,9 +140,6 @@ impl Session {
         );
     }
 
-    /// Screen (x, y) of the cell right after `text` on the host screen,
-    /// in *columns* (wide chars occupy two, their continuation cell is
-    /// width 0), never byte offsets.
     fn after_text(&self, text: &str) -> (u16, u16) {
         let want: Vec<char> = text.chars().collect();
         let size = self.screen.size();
@@ -194,14 +171,9 @@ impl Drop for Session {
     }
 }
 
-/// The host terminal's cursor (the preedit anchor for every composing input
-/// method) must sit exactly where the focused pane's cursor is: right after
-/// the prompt at startup, and it must track each typed character as the pane
-/// echoes it.
 #[test]
 fn host_cursor_parks_on_the_focused_panes_typing_position() {
     let mut s = Session::start();
-    // Startup: prompt visible, host cursor right after "READY> ".
     s.wait_settled("prompt appears", |g| g.visible_text().contains("READY>"));
     let expect = s.after_text("READY> ");
     let got = {
@@ -216,11 +188,6 @@ fn host_cursor_parks_on_the_focused_panes_typing_position() {
         s.screen.visible_text()
     );
 
-    // Typing: each echoed character moves the pane cursor; the parked host
-    // cursor must follow so composing text renders at the caret. The echoed
-    // text includes multi-byte UTF-8 (a committed Hangul syllable, standing in
-    // for any wide CJK commit): the anchor must advance by *columns*, not
-    // bytes.
     s.send("ab한".as_bytes());
     s.wait_settled("echo appears", |g| g.visible_text().contains("READY> ab한"));
     let expect = s.after_text("READY> ab한");

@@ -1,11 +1,3 @@
-//! Real-executable regression coverage for pane resizing.
-//!
-//! A shell in gwae's inner PTY reads `stty size`, logs actual SIGWINCH
-//! deliveries, and redraws a width ruler and bottom-row marker. The outer
-//! portable_pty is the host terminal, not a mocked layout or resize callback.
-//! The primary-screen case deliberately does NOT redraw on SIGWINCH, so it
-//! separately exercises emulator reflow rather than a cooperative TUI.
-//! Set `GWAE_E2E_BIN` to replay against a release or pre-fix executable.
 #![cfg(unix)]
 
 use gwae_term::{Size, TermGrid, Vt100Grid};
@@ -24,10 +16,6 @@ const ALT_R: &[u8] = b"\x1br";
 const ALT_F: &[u8] = b"\x1bf";
 const TIMEOUT: Duration = Duration::from_secs(10);
 
-// /bin/sh and stty are sufficient on both macOS and Linux. A blocked builtin
-// read runs the WINCH trap without polling or needing Python. A signal can
-// interrupt read, so its failure must not terminate the loop. `p` explicitly
-// probes the geometry, but resize assertions wait for WINCH WITHOUT probing.
 const HELPER: &str = r#"#!/bin/sh
 stty -echo
 seq=0
@@ -111,8 +99,6 @@ impl Session {
             std::env::var_os("GWAE_E2E_BIN").unwrap_or_else(|| env!("CARGO_BIN_EXE_gwae").into());
         eprintln!("resize acceptance executable: {executable:?}");
         let mut cmd = CommandBuilder::new(executable);
-        // Developer logging/reload overrides and the user's terminal identity
-        // must not leak into this deterministic, headless host terminal.
         cmd.env_clear();
         cmd.cwd(&dir);
         cmd.env("HOME", &dir);
@@ -160,7 +146,6 @@ impl Session {
             last_seq: 0,
         };
         s.wait_event("START", inner(HOST, 4), "initial quarter width");
-        // Dismiss any startup HUD and prove normal input reaches this helper.
         s.send(b"p\r");
         if reflow_text.is_some() {
             s.wait_event("PROBE", inner(HOST, 4), "initial explicit stty probe");
@@ -243,9 +228,6 @@ impl Session {
             event.seq, event.reason, size.rows, size.cols
         );
         let bottom = format!("BOTTOM {:03}", event.seq);
-        // Logical cols subtract ONLY the left inset. A full-width pane has
-        // one less visible cell because the final right frame is on-screen.
-        // Its final X is clipped, but W must still reach the visible edge.
         let visible_cols = size.cols.min(self.screen.size().cols - 2);
         let ruler: String = format!("{}WX", ".".repeat(size.cols as usize - 2))
             .chars()
@@ -270,8 +252,6 @@ impl Session {
     }
 
     fn resize_host(&mut self, host: Size, divisor: u16, label: &str) {
-        // This ioctl delivers a real host SIGWINCH to gwae. Never inject a
-        // fake crossterm event or signal the helper directly.
         self.master.resize(pty_size(host)).expect("resize host PTY");
         self.screen.resize(host);
         self.assert_redraw("WINCH", inner(host, divisor), label);
@@ -281,10 +261,6 @@ impl Session {
         let lines: Vec<_> = text.as_bytes().chunks(size.cols as usize).collect();
         let visible_cols = size.cols.min(self.screen.size().cols - 2);
         self.wait_screen(label, |s| {
-            // Reflow can preserve the cursor's vertical position by adding
-            // empty rows above a paragraph as it gets shorter on widening.
-            // Require exact new soft-wrap points and all content in order,
-            // without requiring a particular legitimate viewport anchor.
             (1..=size.rows - lines.len() as u16).any(|top| {
                 (1..=size.rows).all(|y| {
                     let expected = if y >= top && y < top + lines.len() as u16 {
@@ -327,9 +303,6 @@ fn pty_size(size: Size) -> PtySize {
 fn inner(host: Size, divisor: u16) -> Size {
     Size {
         rows: host.rows - 2,
-        // fc08d63: the grid is the guaranteed-visible width, floor of the
-        // ratio minus both frame cells (the old ceil-minus-one sizing
-        // wrapped one cell past the paintable rect).
         cols: host.cols / divisor - 2,
     }
 }
@@ -371,8 +344,6 @@ fn host_resize_delivers_both_dimensions_in_tiled_and_fullscreen_panes() {
 
 #[test]
 fn primary_output_reflows_across_width_cycles_without_child_redraw() {
-    // No new output after START, including from the WINCH trap. Numbered
-    // chunks catch tail truncation, duplication, and incorrect ordering.
     let text: String = (0..23).map(|i| format!("word{i:02}:")).collect();
     let mut s = Session::start(Some(&text));
     s.assert_reflow(&text, inner(HOST, 4), "initial primary output");

@@ -1,14 +1,7 @@
-//! `gwae setup` must audit without writing, and write only what it owns.
-//!
-//! These tests run the real binary against real (temp) config files: the
-//! safety boundary (our TOML yes, kitty.conf and macOS globals never) is
-//! exactly what needs a real process to believe.
-
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
 
-/// A sandbox config dir, returned with the dir so tests can inspect files.
 fn sandbox(config_body: Option<&str>) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "gwae-setup-e2e-{}-{}",
@@ -25,8 +18,6 @@ fn sandbox(config_body: Option<&str>) -> std::path::PathBuf {
 fn setup(dir: &std::path::Path, args: &[&str]) -> (String, String, i32) {
     let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_gwae"));
     cmd.arg("setup").args(args).env("XDG_CONFIG_HOME", dir);
-    // Never hold the Mac awake from a test.
-    // Deterministic PATH: no swiftc.
     cmd.env("PATH", "/bin:/usr/bin");
     let out = cmd.output().expect("run gwae setup");
     (
@@ -51,15 +42,8 @@ fn print_lists_every_stage_without_writing() {
 
 #[test]
 fn check_writes_nothing_and_never_flags_the_retired_knob() {
-    // `input_poll_ms` is retired: the event-driven loop wakes on input
-    // directly, so a configured value — any value — must not fail the
-    // check or be named as fixable. Whether the check exits nonzero here
-    // depends on the host's macOS/kitty settings, so the exit code is not
-    // asserted; the retired knob's absence and the no-write guarantee are.
     let dir = sandbox(Some("input_poll_ms = 10\n"));
     let (out, _, _code) = setup(&dir, &["--check"]);
-    // A fully healthy host prints only the summary line; a host with
-    // pending macOS/kitty settings names the latency stage. Both are fine.
     assert!(
         out.contains("latency") || out.contains("all stages healthy"),
         "check should name the stage or report healthy:\n{out}"
@@ -86,9 +70,6 @@ fn unknown_stage_is_an_error() {
 fn only_latency_scopes_the_audit() {
     let dir = sandbox(Some("input_poll_ms = 10\n"));
     let (out, _, _code) = setup(&dir, &["--check", "--only", "latency"]);
-    // Exit code is platform-dependent (macOS/kitty settings may or may not
-    // be pending); the scoping itself is what this test pins. A healthy
-    // host prints only the summary line instead of the stage name.
     assert!(
         out.contains("latency") || out.contains("all stages healthy"),
         "scoped check names its stage or reports healthy:\n{out}"

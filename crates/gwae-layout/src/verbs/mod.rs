@@ -1,11 +1,3 @@
-//! Layout verbs and their semantics.
-//!
-//! Verbs are the keyboard-triggerable operations from the Layout Model spec
-//! (``Alt+hjkl`` focus, ``Alt+Shift+hjkl`` move, ``cycle-width``, ``split``,
-//! ``kill-pane``, ``spawn-agent``, ...). Each verb is a pure mutation of the layout tree that
-//! must preserve the invariants (no implicit resize, no gaps, no row reorder).
-//! Any I/O (PTY spawn/kill) is the caller's job; here we only change structure.
-
 mod focus;
 mod move_pane;
 mod structure;
@@ -14,7 +6,6 @@ use crate::model::Layout;
 use crate::viewport::Viewport;
 use crate::{FollowScroll, LayoutResult, PaneId};
 
-/// A single user-initiated layout action. Represents one keypress verb.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     FocusLeft,
@@ -26,23 +17,16 @@ pub enum Action {
     MovePaneUp,
     MovePaneDown,
     CycleWidth,
-    /// Toggle the focused column between full viewport width and 1/4.
     ToggleFullWidth,
     SplitBelow,
     KillPane,
-    /// Close a specific pane by id (e.g. its process exited), collapsing the
-    /// layout exactly like `KillPane` does for the focused pane.
     ClosePane(PaneId),
     NewColumn,
     SpawnAgent,
-    /// Jump focus directly to a pane anywhere in the grid (smart-jump: the
-    /// caller picks the pane, e.g. the next one whose status needs attention).
     FocusPane(PaneId),
 }
 
 impl Layout {
-    /// Apply a verb, keeping the layout consistent, and return the new
-    /// follow-scroll position for the focused row.
     pub fn apply(
         &mut self,
         action: Action,

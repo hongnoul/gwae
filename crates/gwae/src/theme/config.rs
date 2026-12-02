@@ -1,26 +1,9 @@
-//! `[theme]` manual overrides: per-key colors layered on the retro default.
-//!
-//! ```toml
-//! [theme]
-//! accent = "#ff00ff"  # RGB hex
-//! label = 9          # 256-color index
-//! text = "default"    # the terminal's own color for this key
-//! ```
-//!
-//! Every key is optional; an unset key keeps the [`Palette::RETRO`] value.
-//! No presets, no picker, no onboarding flow: this is a hand-edit escape
-//! hatch, and the palette is re-read on config reload so a save repaints the
-//! running session.
-
 use super::palette::Palette;
 use gwae_term::CColor;
 use serde::de::{self, Visitor};
 use serde::Deserialize;
 use std::fmt;
 
-/// A color as written in the config: a 256-color index (`12`), a hex RGB
-/// string (`"#00ffff"`, with or without the `#`), or the literal
-/// `"default"` (the terminal's own color for that key).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Color(pub CColor);
 
@@ -31,7 +14,6 @@ impl Default for Color {
 }
 
 impl Color {
-    /// The wrapped terminal color.
     pub fn color(self) -> CColor {
         self.0
     }
@@ -96,30 +78,16 @@ impl<'de> Visitor<'de> for ColorVisitor {
     }
 }
 
-/// The `[theme]` table: optional per-key overrides on [`Palette::RETRO`].
-///
-/// A bare `theme = "nord"` string (the retired preset shorthand) parses as
-/// "no overrides", and a retired `preset` key inside the table is ignored:
-/// old configs keep loading with the retro default. Any other unknown key is
-/// a parse error, so a typo fails loudly at startup (and on live reload)
-/// rather than painting a silently wrong chrome.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ThemeConfig {
-    /// Override: the empty (uncovered) background behind the panes.
     pub base: Option<Color>,
-    /// Override: background of the HUD and centered minimap panels.
     pub surface: Option<Color>,
-    /// Override: skeleton frames around unfocused boxes.
     pub overlay: Option<Color>,
-    /// Override: the accent frame around the focused box.
     pub accent: Option<Color>,
-    /// Override: HUD and minimap text.
     pub text: Option<Color>,
-    /// Override: the big block-font label in placeholder boxes.
     pub label: Option<Color>,
 }
 
-/// The table form, with the retired `preset` key accepted and dropped.
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct ThemeTable {
@@ -148,7 +116,6 @@ impl<'de> Deserialize<'de> for ThemeConfig {
             where
                 E: de::Error,
             {
-                // Retired preset shorthand (`theme = "nord"`): no overrides.
                 Ok(ThemeConfig::default())
             }
             fn visit_string<E>(self, _v: String) -> Result<Self::Value, E>
@@ -177,8 +144,6 @@ impl<'de> Deserialize<'de> for ThemeConfig {
 }
 
 impl ThemeConfig {
-    /// Resolve to a concrete [`Palette`]: start from [`Palette::RETRO`], then
-    /// layer every override that was actually written in the config on top.
     pub fn resolve(&self) -> Palette {
         let mut p = Palette::RETRO;
         if let Some(c) = self.base {
@@ -256,8 +221,6 @@ mod tests {
         struct W {
             theme: ThemeConfig,
         }
-        // Bare string shorthand and the old `preset` table key both mean
-        // "no overrides": old configs keep loading on retro.
         let w: W = toml::from_str("theme = \"nord\"").unwrap();
         assert_eq!(w.theme.resolve(), Palette::RETRO);
         let w: W = toml::from_str("[theme]\npreset = \"nord\"\n").unwrap();
@@ -272,8 +235,6 @@ mod tests {
 
     #[test]
     fn removed_status_tint_keys_are_parse_errors() {
-        // The status tints are no longer configurable; with
-        // deny_unknown_fields an old config naming them fails to parse.
         #[derive(Deserialize)]
         #[allow(dead_code)]
         struct W {

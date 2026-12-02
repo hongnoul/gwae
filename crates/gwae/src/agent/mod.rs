@@ -1,6 +1,3 @@
-//! `gwae agent`: the one-line prompt that saves the `agent` config key, and
-//! the comment-preserving TOML writer it and other config writes share.
-
 mod config;
 mod run;
 

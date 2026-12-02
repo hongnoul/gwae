@@ -1,7 +1,3 @@
-//! Optional acceptance tests for the bundled Yazi configuration.
-//! Requires Yazi >= 26.8.15 on PATH, then:
-//! cargo test -p gwae --test yazi_e2e -- --ignored --nocapture
-//! Uses real Yazi, real PTY resizes, and the rendered terminal screen.
 #![cfg(unix)]
 
 use gwae_term::{Size, TermGrid, Vt100Grid};
@@ -56,11 +52,7 @@ impl Session {
         std::fs::create_dir_all(&cwd).unwrap();
         std::fs::write(dir.join("files/UP"), "parent sibling\n").unwrap();
         std::fs::write(cwd.join("CURRENT.txt"), "PREVIEW\n").unwrap();
-        // This unhovered filename can only appear in the file list, never
-        // in the header, selected-file status, or selected-file preview.
         std::fs::write(cwd.join(LONG_NAME), "another file\n").unwrap();
-        // Runtime loading lets packaged crates compile these ignored tests
-        // without requiring the repository-level examples at compile time.
         let plugin = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../examples/yazi/gwae-responsive.yazi/main.lua");
         std::fs::copy(plugin, config.join("plugins/gwae-responsive.yazi/main.lua"))
@@ -94,7 +86,6 @@ impl Session {
         cmd.env("XDG_CACHE_HOME", dir.join("cache"));
         cmd.env("XDG_STATE_HOME", dir.join("state"));
         cmd.env("XDG_DATA_HOME", dir.join("data"));
-        // Never join a user's live Yazi DDS socket or other test instances.
         cmd.env("TMPDIR", dir.join("tmp"));
         cmd.env("XDG_RUNTIME_DIR", dir.join("tmp"));
         cmd.env("TERM", "xterm-256color");
@@ -166,7 +157,6 @@ impl Session {
     }
 
     fn expect_text(&mut self, label: &str, predicate: impl Fn(&str) -> bool) {
-        // Require a stable frame rather than accepting an intermediate paint.
         let deadline = Instant::now() + TIMEOUT;
         let mut matching_since = None;
         while Instant::now() < deadline {
@@ -220,10 +210,6 @@ impl Session {
         eprintln!("Rendered evidence: {}", path.display());
     }
 
-    /// Visible text with this session's unique scratch dir replaced, so two
-    /// sessions in different dirs compare byte-for-byte on rendered content.
-    /// Yazi's header shows the CWD middle-truncated with `…`, so only the
-    /// trailing unique component is scrubbed: the head never renders.
     fn scrubbed_text(&self) -> String {
         let unique = self
             .dir
@@ -234,8 +220,6 @@ impl Session {
     }
 
     fn activate_via_cli(&self) {
-        // The documented command from a Yazi subshell, with this isolated
-        // test instance's environment rather than the user's live session.
         let output = std::process::Command::new("ya")
             .args(["emit", "plugin", "gwae-responsive"])
             .env_clear()
@@ -388,7 +372,6 @@ fn yazi_default_pane_displays_more_of_the_actual_file_list() {
     s.expect(false, false, "reenter directory while panels are hidden");
     assert!(s.screen.visible_text().contains(LONG_NAME));
     eprintln!("PASS live activation via ya emit and ordinary h/l directory navigation");
-    // Plugin activation is not allowed to rewrite openers or keymaps.
     assert_eq!(
         std::fs::read_to_string(s.dir.join("yazi/yazi.toml")).unwrap(),
         ""
@@ -439,8 +422,6 @@ fn yazi_custom_breakpoints_restore_the_configured_ratio() {
     );
     eprintln!("PASS configured ratio: current/preview text columns {restored:?} exactly match the unmodified 2:3:5 baseline; opener configuration is byte-identical");
     drop(s);
-    // Removing setup and restarting is the documented rollback, even with
-    // the plugin files still installed and GWAE_PANE still present.
     let mut reverted = Session::configured(79, false, true, "", config);
     reverted.expect(true, true, "setup removed and Yazi restarted");
 }

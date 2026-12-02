@@ -1,11 +1,5 @@
-//! Input-latency settings across macOS, the terminal, and gwae.
-//!
-//! `input_poll_ms` is ours to write; kitty and macOS settings are reported
-//! with the exact command, never silently applied.
-
 use super::super::{Ctx, SetupStage, StageKind};
 
-/// Stage for the `latency` doctor line.
 pub struct LatencyStage;
 
 impl LatencyStage {
@@ -51,7 +45,6 @@ impl SetupStage for LatencyStage {
         out
     }
     fn apply(&self, ctx: &Ctx, _yes: bool) -> Vec<String> {
-        // Our own knob only: macOS globals and kitty.conf are never written.
         match crate::latency::save_input_poll(ctx.cfg_path, 1) {
             Ok(()) => vec!["input_poll_ms = 1".to_string()],
             Err(e) => vec![format!("could not write {}: {e}", ctx.cfg_path.display())],

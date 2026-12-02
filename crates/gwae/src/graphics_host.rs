@@ -1,6 +1,3 @@
-//! Owned host image cache and scene overlay. Never writes image cells into a
-//! child's terminal grid. Host ids are shared across traditional and legacy
-//! virtual placements, and every host command is quiet to avoid stdin leaks.
 use crate::graphics::{Graphics, Placement, Source};
 use crate::graphics_diacritics::DIACRITICS;
 use gwae_term::{CColor, Cell, Style, NO_COMBINING};
@@ -10,23 +7,11 @@ use std::time::{Duration, Instant};
 
 pub const PLACEHOLDER: char = '\u{10eeee}';
 const REFRESH: Duration = Duration::from_secs(30);
-/// How long after a reveal the self-heal re-upload fires when the texture
-/// went refresh-stale while hidden. The reveal itself must stay free (that
-/// is the point of retaining hidden textures), but the 30s heal exists
-/// because a host can silently drop images; deferring the heal a few
-/// seconds puts the multi-MiB re-upload in an idle frame while the user is
-/// reading instead of inside the navigation paint, and bounds how long a
-/// genuinely dropped image stays blank after a reveal.
 const REVEAL_HEAL: Duration = Duration::from_secs(5);
 const MAX_RASTER: usize = 32 * 1024 * 1024;
 const MAX_HOST_BYTES: usize = 128 * 1024 * 1024;
 static NEXT_ID: AtomicU32 = AtomicU32::new(0x4700_0001);
 pub(crate) fn allocate() -> u32 {
-    // A single process-wide namespace is essential: two panes routinely use i=1.
-    // Manual CAS loop instead of `fetch_update`: the method was renamed
-    // `try_update` on newer toolchains and deprecated under its old name,
-    // and the replacement does not exist on the MSRV, so neither spelling
-    // passes clippy -D warnings on both.
     let mut current = NEXT_ID.load(Ordering::Relaxed);
     loop {
         let next = current
@@ -103,12 +88,8 @@ struct VirtualTexture {
     uploaded: Instant,
     revision: u64,
     bytes: usize,
-    /// Owning pane, for `finish()`'s painted-pane staleness rule. One legacy
-    /// transfer belongs to exactly one pane (host ids are never shared).
     pane: u64,
 }
-/// Key for `Host::prepare_cache`: pane id, image-activity token, view rect
-/// (col, row, w, h), and cell pixel size (w, h).
 type PrepareKey = (u64, u64, u16, u16, u16, u16, u16, u16);
 #[derive(Default)]
 pub struct Host {
@@ -117,29 +98,11 @@ pub struct Host {
     legacy: HashMap<u32, VirtualTexture>,
     bytes: usize,
     pub pending: Vec<u8>,
-    /// Phase 1 image isolation: per-pane prepared frame cache. Keyed by pane
-    /// id plus the pane's image-activity token, view rect, and cell size, so
-    /// a still image pane reuses its tiles without rewalking sources,
-    /// resorting placements, or rebuilding tile rects every frame. Entries
-    /// are invalidated by token change, geometry change, or `clear()`, and
-    /// culled by `finish()` when unused for a frame or pointing at an
-    /// evicted texture. Each entry carries the epoch it last served, so a
-    /// hidden pane's entry (rebuildable in microseconds) never outlives its
-    /// frame while the expensive host textures are retained independently.
     prepare_cache: HashMap<PrepareKey, (u64, Vec<Tile>)>,
-    /// Panes prepared this frame. `finish()` deletes stale textures only for
-    /// panes in this set: a painted pane that stopped using a texture proves
-    /// it dead (child delete, geometry change), while an unpainted pane's
-    /// textures are the hidden-strip cache and must survive the frame.
     painted: std::collections::HashSet<u64>,
 }
 impl Host {
     pub fn refresh_due(&self) -> bool {
-        // Only textures painted in the previous frame are refresh
-        // candidates. A retained hidden texture cannot be re-uploaded until
-        // its pane is painted again (`prepare`/`show_legacy` own the upload),
-        // so counting it here would mark every frame dirty forever: a
-        // repaint busy-loop that never clears the condition.
         self.textures
             .values()
             .any(|t| t.epoch == self.epoch && t.uploaded.elapsed() >= REFRESH)
@@ -160,12 +123,6 @@ impl Host {
         if self.bytes + required <= MAX_HOST_BYTES {
             return true;
         }
-        // Retained textures are a cache of hidden panes' images; evict the
-        // least recently painted first (its pane is the least likely to be
-        // revealed next). Entries touched this epoch are never victims: they
-        // back the frame being prepared right now, and a replaced or hidden
-        // texture must not block its own successor, otherwise no later dirty
-        // frame may exist to retry it.
         enum Victim {
             Native(Vec<u64>),
             Legacy(u32),
@@ -202,15 +159,6 @@ impl Host {
         }
         self.bytes + required <= MAX_HOST_BYTES
     }
-    /// Grid-space view rectangle (column, row, width, height). Only visible
-    /// pieces are rasterized, in <=256-cell tiles with explicit row/column ids.
-    ///
-    /// Phase 1 cache: when the caller's `image_activity` token matches the
-    /// last prepared frame for this pane/view/cell geometry, the cached tile
-    /// list is returned after refreshing texture epochs, skipping the source
-    /// walk, placement sort, and tile-rect rebuild. Any token change (image
-    /// commit, placement update, delete, clear) forces a full prepare. `None`
-    /// means the pane never carried image traffic: empty tiles, no walk.
     pub fn prepare_cached(
         &mut self,
         pane: u64,
@@ -223,11 +171,6 @@ impl Host {
             return Vec::new();
         };
         let key = (pane, token, view.0, view.1, view.2, view.3, cell.0, cell.1);
-        // The cached path skips `prepare`, which owns the REFRESH re-upload.
-        // A still pane served purely from this cache would leave `uploaded`
-        // stale forever while `refresh_due()` keeps marking frames dirty: a
-        // repaint loop that can never heal the host. When any backing texture
-        // is due, drop the entry and take the full path so it re-uploads.
         let refresh = self.prepare_cache.get(&key).is_some_and(|(_, tiles)| {
             tiles.iter().any(|tile| {
                 self.textures
@@ -242,9 +185,6 @@ impl Host {
             *used = self.epoch;
             self.painted.insert(pane);
             let tiles = cached.clone();
-            // Cached path must still mark textures live for this epoch, or
-            // budget eviction could reclaim textures backing a still-visible
-            // frame.
             for tile in &tiles {
                 for texture in self.textures.values_mut() {
                     if texture.id == tile.id {
@@ -343,14 +283,6 @@ impl Host {
                     }
                     let texture = self.textures.get_mut(&key).unwrap();
                     if texture.uploaded.elapsed() >= REFRESH {
-                        // Freshly inserted textures carry the current epoch
-                        // (first upload is immediate); one painted last frame
-                        // went stale on screen (heal now, the host may have
-                        // dropped it). An OLDER epoch means this is a reveal
-                        // after a long hide: keep the reveal frame free and
-                        // reschedule the heal via `refresh_due` instead of
-                        // paying a multi-MiB re-upload inside the navigation
-                        // paint.
                         if texture.epoch == self.epoch
                             || texture.epoch.wrapping_add(1) == self.epoch
                         {
@@ -409,11 +341,6 @@ impl Host {
             );
         }
         let entry = self.legacy.get_mut(&id).unwrap();
-        // A revision change is new content: upload now, whatever the epoch.
-        // A refresh-stale texture only uploads now if it was on screen (this
-        // or last epoch, including first insert); one that went stale while
-        // hidden defers its heal by REVEAL_HEAL so the reveal frame itself
-        // ships zero image bytes (see the native path above).
         let visible = entry.epoch == self.epoch || entry.epoch.wrapping_add(1) == self.epoch;
         if entry.revision != revision || (visible && entry.uploaded.elapsed() >= REFRESH) {
             self.pending.extend_from_slice(commands);
@@ -428,22 +355,9 @@ impl Host {
     }
     pub fn finish(&mut self) {
         let epoch = self.epoch;
-        // Staleness is judged per pane, not per frame. A pane that WAS
-        // painted this frame and did not use a texture has proven it dead
-        // (child delete, replaced source, geometry change): delete it, or a
-        // child's scoped delete would leave the host showing a ghost. A pane
-        // that was NOT painted (hidden strip, scrolled off, peeked) keeps its
-        // textures: they are the hidden-pane image cache that makes strip
-        // cycling cost zero image bytes on reveal. A full-pane page re-upload
-        // is megabytes of base64 through the single render thread plus a PNG
-        // decode in the host, so evicting on hide made every strip
-        // round-trip hitch the whole UI. Retention is bounded by
-        // MAX_HOST_BYTES: `budget()` reclaims the least recently painted
-        // textures first, and `clear()` drops everything on reset.
         let painted = &self.painted;
         let buf = &mut self.pending;
         let bytes = &mut self.bytes;
-        // Native texture keys carry the owning pane as their first element.
         self.textures.retain(|key, t| {
             if t.epoch == epoch || !painted.contains(&key[0]) {
                 true
@@ -462,11 +376,6 @@ impl Host {
                 false
             }
         });
-        // Drop cached tile lists that were not served this frame or whose
-        // texture ids no longer exist (evicted by budget). Tile lists are
-        // rebuilt in microseconds, so unlike textures they are not worth
-        // retaining for hidden panes, and a stale list would point the
-        // composer at a texture the budget may since have deleted.
         let live: std::collections::HashSet<u32> = self.textures.values().map(|t| t.id).collect();
         self.prepare_cache.retain(|_, (used, tiles)| {
             *used == epoch && tiles.iter().all(|t| live.contains(&t.id))
@@ -487,12 +396,6 @@ impl Host {
         self.prepare_cache.clear();
         buf
     }
-    /// Free retained textures whose pane no longer exists. With hidden-pane
-    /// retention a closed pane's textures would otherwise linger until budget
-    /// pressure; the caller sweeps this after pane reconciliation. Returns
-    /// the delete commands for the caller to write out directly (like
-    /// `clear()`): `pending` is cleared by the next `begin()`, so deletes
-    /// parked there between frames would be silently dropped.
     #[must_use = "the delete commands must be written to the host"]
     pub fn retain_panes(&mut self, live: &std::collections::HashSet<u64>) -> Vec<u8> {
         let mut buf = Vec::new();
@@ -523,9 +426,6 @@ impl Host {
     }
 }
 
-/// Bilinear crop/scale into an exact, transparent-padded cell rectangle.
-/// Host virtual-placement crop semantics differ, so the host only sees the
-/// final raster. Source images remain owned locally for eviction/reveal retries.
 fn raster(s: &Source, p: &Placement, dx: u32, dy: u32, w: u32, h: u32) -> Vec<u8> {
     let mut out = vec![0; w as usize * h as usize * 4];
     let channels = (s.format / 8) as usize;
@@ -587,15 +487,6 @@ pub fn encode(data: &[u8]) -> Vec<u8> {
     out
 }
 fn upload(buf: &mut Vec<u8>, id: u32, rgba: &[u8], w: u32, h: u32, cols: u16, rows: u16) {
-    // A full-pane page raster is several megabytes; base64 alone would push
-    // ~7.4 MB per redraw through the single render thread and the host's
-    // parser, which is what made image-heavy panes (and therefore the whole
-    // UI, since one thread paints every pane) feel sluggish. Page rasters are
-    // hugely redundant, so the cheapest zlib level shrinks them by two orders
-    // of magnitude for a fraction of the time base64 alone already cost.
-    // `o=z` is the Kitty protocol's own zlib option; hosts that lack it never
-    // get image output in the first place, since we only emit tiles when the
-    // host advertised graphics support.
     let deflated = miniz_oxide::deflate::compress_to_vec_zlib(rgba, 1);
     let (encoded, compressed) = if deflated.len() < rgba.len() {
         (encode(&deflated), true)
@@ -643,37 +534,30 @@ mod tests {
     fn cached_prepare_reuses_tiles_without_reupload_for_still_panes() {
         let g = scene("", &[1, 2, 3], (1, 1), (1, 1));
         let mut host = Host::default();
-        // No image traffic: no source walk, no tiles.
         host.begin();
         assert!(host
             .prepare_cached(7, None, &g, (0, 0, 1, 1), (1, 1))
             .is_empty());
         host.finish();
-        // First prepare uploads once and populates the cache.
         host.begin();
         let first = host.prepare_cached(7, Some(3), &g, (0, 0, 1, 1), (1, 1));
         host.finish();
         assert_eq!(first.len(), 1);
         assert!(!host.pending.is_empty());
         assert!(!host.prepare_cache.is_empty());
-        // Same token, same geometry: cached tiles, same host id, no new upload.
         host.begin();
         let cached = host.prepare_cached(7, Some(3), &g, (0, 0, 1, 1), (1, 1));
         host.finish();
         assert_eq!(cached, first);
         assert!(host.pending.is_empty());
-        // Token change: full re-prepare; tile rect is unchanged so the list
-        // matches (upload cadence is owned by the texture timestamp).
         host.begin();
         let changed = host.prepare_cached(7, Some(4), &g, (0, 0, 1, 1), (1, 1));
         host.finish();
         assert_eq!(changed, first);
-        // Geometry change with the same token: cache miss by key, same id.
         host.begin();
         let moved = host.prepare_cached(7, Some(4), &g, (1, 0, 1, 1), (1, 1));
         host.finish();
         assert!(moved.is_empty());
-        // A different pane id must not alias the first pane's tiles.
         host.begin();
         let other = host.prepare_cached(9, Some(4), &g, (0, 0, 1, 1), (1, 1));
         host.finish();
@@ -688,23 +572,16 @@ mod tests {
         let first = host.prepare_cached(7, Some(3), &g, (0, 0, 1, 1), (1, 1));
         host.finish();
         assert_eq!(first.len(), 1);
-        // Hide the image for an epoch: the texture is retained (it is the
-        // hidden-pane cache), so no delete goes to the host, but the cheap
-        // tile list is culled (it is rebuilt in microseconds on reveal).
         host.begin();
         host.finish();
         assert!(host.pending.is_empty());
         assert!(host.prepare_cache.is_empty());
         assert_eq!(host.bytes, 4);
-        // Revealing again reuses the retained texture: same host id, zero
-        // image bytes on the wire. This is what makes strip cycling with an
-        // image-heavy pane cheap.
         host.begin();
         let visible = host.prepare_cached(7, Some(3), &g, (0, 0, 1, 1), (1, 1));
         host.finish();
         assert_eq!(visible[0].id, first[0].id);
         assert!(host.pending.is_empty());
-        // `clear()` drops textures and cache entries together.
         assert!(!host.clear().is_empty());
         assert!(host.prepare_cache.is_empty());
     }
@@ -746,8 +623,6 @@ mod tests {
         let again = host.prepare(2, &g, (0, 0, 1, 1), (1, 1));
         host.finish();
         assert_eq!(again[0].id, second[0].id);
-        // Pane 1's texture is hidden, not gone: retained under budget so a
-        // reveal costs nothing. `clear()` deletes both, each exactly once.
         assert!(host.pending.is_empty());
         let cleared = String::from_utf8(host.clear()).unwrap();
         for id in [first[0].id, second[0].id] {
@@ -793,14 +668,10 @@ mod tests {
         host.begin();
         let first = host.prepare(3, &g, (0, 0, 1, 1), (1, 1));
         host.finish();
-        // Hiding alone releases nothing: the texture is the hidden-pane cache.
         host.begin();
         host.finish();
         assert_eq!(host.bytes, 4);
         assert!(host.pending.is_empty());
-        // Budget pressure while hidden reclaims it: the local source pixels
-        // stay owned by the pane, so a later reveal re-rasters and re-uploads
-        // from them under a fresh host id.
         host.begin();
         host.bytes = MAX_HOST_BYTES;
         assert!(host.budget(4));
@@ -885,33 +756,23 @@ mod tests {
         for t in host.textures.values_mut() {
             t.uploaded = Instant::now() - REFRESH;
         }
-        // Visible and due: refresh. The dirty frame serves from the prepare
-        // cache, which must not swallow the re-upload or `refresh_due` would
-        // keep marking frames dirty forever (a repaint busy-loop).
         assert!(host.refresh_due());
         host.begin();
         host.prepare_cached(7, Some(3), &g, (0, 0, 1, 1), (1, 1));
         host.finish();
         assert!(!host.pending.is_empty());
         assert!(!host.refresh_due());
-        // Hidden and due: NOT a refresh. The texture cannot be re-uploaded
-        // until its pane paints again, so flagging it would busy-loop.
         for t in host.textures.values_mut() {
             t.uploaded = Instant::now() - REFRESH;
         }
         host.begin();
         host.finish();
         assert!(!host.refresh_due());
-        // Reveal after the stale hide: the reveal frame itself stays free
-        // (that is the point of retention); the heal is deferred and
-        // scheduled through `refresh_due`, so a dropped image still recovers
-        // within REVEAL_HEAL instead of blocking the navigation paint.
         host.begin();
         host.prepare_cached(7, Some(3), &g, (0, 0, 1, 1), (1, 1));
         host.finish();
         assert!(host.pending.is_empty());
         assert!(!host.refresh_due());
-        // Once the deferral elapses the heal fires on the next paint.
         for t in host.textures.values_mut() {
             t.uploaded = Instant::now() - REFRESH;
         }
@@ -930,7 +791,6 @@ mod tests {
         host.begin();
         assert!(host.show_legacy(1, id, 1, b"page", 8));
         host.finish();
-        // Hidden for several frames; texture goes refresh-stale meanwhile.
         host.begin();
         host.finish();
         host.begin();
@@ -938,14 +798,11 @@ mod tests {
         for t in host.legacy.values_mut() {
             t.uploaded = Instant::now() - REFRESH;
         }
-        // Reveal: zero image bytes, heal deferred (uploaded was pushed
-        // forward so refresh_due stays quiet for REVEAL_HEAL).
         host.begin();
         assert!(host.show_legacy(1, id, 1, b"page", 8));
         host.finish();
         assert!(host.pending.is_empty());
         assert!(!host.refresh_due());
-        // Deferral elapsed while still visible: the heal re-uploads.
         for t in host.legacy.values_mut() {
             t.uploaded = Instant::now() - REFRESH;
         }
@@ -954,8 +811,6 @@ mod tests {
         assert!(host.show_legacy(1, id, 1, b"page", 8));
         host.finish();
         assert_eq!(host.pending, b"page");
-        // New content on reveal still uploads immediately: a revision bump
-        // is a page flip, not a heal, and must never show the old page.
         host.begin();
         host.finish();
         host.begin();
@@ -973,27 +828,22 @@ mod tests {
         host.begin();
         assert!(host.show_legacy(1, id, 1, b"page", 8));
         host.finish();
-        // Stale while hidden.
         host.begin();
         host.finish();
         for t in host.legacy.values_mut() {
             t.uploaded = Instant::now() - REFRESH;
         }
-        // Bounce: reveal, hide, reveal, hide... each reveal frame must stay
-        // free, re-deferring the heal rather than uploading mid-bounce.
         for _ in 0..3 {
-            host.begin(); // reveal frame
+            host.begin();
             assert!(host.show_legacy(1, id, 1, b"page", 8));
             host.finish();
             assert!(host.pending.is_empty(), "bounce reveal uploaded");
-            host.begin(); // hidden frame
+            host.begin();
             host.finish();
-            // simulate the deferral elapsing while hidden again
             for t in host.legacy.values_mut() {
                 t.uploaded = Instant::now() - REFRESH;
             }
         }
-        // Dwell: reveal (deferred), stay visible until due, heal fires.
         host.begin();
         assert!(host.show_legacy(1, id, 1, b"page", 8));
         host.finish();
@@ -1012,7 +862,6 @@ mod tests {
     fn budget_evicts_least_recently_painted_hidden_texture_first() {
         let mut host = Host::default();
         let (old, new) = (allocate(), allocate());
-        // Pane 1 painted long ago, pane 2 more recently, both now hidden.
         host.begin();
         assert!(host.show_legacy(1, old, 1, b"old", MAX_HOST_BYTES / 2));
         host.begin();
@@ -1020,8 +869,6 @@ mod tests {
         host.begin();
         host.finish();
         assert_eq!(host.bytes, MAX_HOST_BYTES / 2 * 2);
-        // A newcomer needing half the budget must evict pane 1's texture
-        // (least recently painted), not pane 2's.
         host.begin();
         assert!(host.show_legacy(3, allocate(), 1, b"incoming", MAX_HOST_BYTES / 2));
         let pending = String::from_utf8_lossy(&host.pending);
@@ -1040,8 +887,6 @@ mod tests {
         let tiles = host.prepare(1, &g, (0, 0, 1, 1), (1, 1));
         assert!(host.show_legacy(2, legacy_id, 1, b"page", 8));
         host.finish();
-        // Pane 1 paints again without its image (child deleted it): its
-        // texture is proven dead and freed. Pane 2 is hidden: retained.
         host.begin();
         let empty = Graphics::default();
         assert!(host.prepare(1, &empty, (0, 0, 1, 1), (1, 1)).is_empty());
@@ -1062,7 +907,6 @@ mod tests {
         let tiles = host.prepare_cached(1, Some(1), &g, (0, 0, 1, 1), (1, 1));
         assert!(host.show_legacy(2, legacy_id, 1, b"page", 8));
         host.finish();
-        // Pane 1 closed; pane 2 lives on.
         let live = std::collections::HashSet::from([2u64]);
         let deletes = String::from_utf8(host.retain_panes(&live)).unwrap();
         assert!(deletes.contains(&format!("a=d,d=I,i={}", tiles[0].id)));
@@ -1071,7 +915,6 @@ mod tests {
         assert!(host.prepare_cache.is_empty());
         assert!(host.legacy.contains_key(&legacy_id));
         assert_eq!(host.bytes, 8);
-        // No-op when nothing closed.
         assert!(host.retain_panes(&live).is_empty());
     }
 
@@ -1144,9 +987,6 @@ mod tests {
         upload(&mut bytes, allocate(), &rgba, 50, 50, 10, 10);
         let text = String::from_utf8(bytes).unwrap();
         let packets: Vec<_> = text.split("\x1b\\").filter(|p| !p.is_empty()).collect();
-        // A redundant raster compresses far below one chunk, so the whole
-        // transfer is a single final packet rather than the four base64
-        // chunks the uncompressed payload needed.
         assert_eq!(packets.len(), 1);
         let last = packets.len() - 1;
         for (n, packet) in packets.iter().enumerate() {
@@ -1157,8 +997,6 @@ mod tests {
             assert_eq!(payload.len() % 4, 0);
             assert!(!header.contains("t=f") && !header.contains("t=s"));
         }
-        // The payload is advertised as zlib and inflates back to the exact
-        // raster, at its full uncompressed pixel dimensions.
         let header = packets[0].split_once(';').unwrap().0;
         assert!(header.contains(",o=z"), "{header}");
         assert!(header.contains("s=50,v=50"), "{header}");
@@ -1199,10 +1037,6 @@ mod tests {
 mod page_cost {
     use super::*;
 
-    /// A full-pane page raster must not cost megabytes of host output per
-    /// redraw. This is the regression guard for image-heavy panes making the
-    /// whole UI sluggish: every pane is painted by one thread, so one pane's
-    /// upload volume is the whole app's frame time.
     #[test]
     fn full_pane_page_upload_stays_small_enough_to_stream_per_frame() {
         let (w, h) = (1400u32, 1000u32);
@@ -1223,7 +1057,6 @@ mod page_cost {
         let start = Instant::now();
         upload(&mut buf, allocate(), &rgba, w, h, 140, 50);
         let elapsed = start.elapsed();
-        // Uncompressed base64 of this raster is ~7.4 MB.
         assert!(
             buf.len() < 256 * 1024,
             "{} bytes is too much host output for one page",

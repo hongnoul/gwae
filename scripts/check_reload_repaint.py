@@ -44,12 +44,9 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GWAE = os.path.join(ROOT, "target", "debug", "gwae")
 
-# Calibrated against the table above, with wide margins: the failing case
-# produced 829 glyphs and no wordmark, the passing case 1976 and a wordmark.
 MIN_GLYPHS = 1200
 BOOT_SECONDS = 25
 RELOAD_SECONDS = 15
-# Box-drawing and whitespace are gwae's own chrome, not pane content.
 CHROME = " \u2502\u2500\u250c\u2510\u2514\u2518\u251c\u2524\u252c\u2534\u253c\u256d\u256e\u256f\u2570"
 
 
@@ -94,7 +91,6 @@ def main() -> int:
     env = dict(os.environ)
     env.update(
         {
-            # Keep the check off the developer's real config and home.
             "XDG_CONFIG_HOME": work,
             "HOME": work,
             "TERM": "xterm-256color",
@@ -102,8 +98,6 @@ def main() -> int:
             "SHELL": "/bin/sh",
         }
     )
-    # The session must reload because *this script* swaps the binary, never
-    # because a watcher rebuilt one underneath it.
     env.pop("GWAE_DEV_WATCH", None)
 
     child, master = pty.fork()
@@ -165,7 +159,6 @@ def main() -> int:
             os.waitpid(child, 0)
         except ChildProcessError:
             pass
-        # The pane's own descendants live outside the process group above.
         subprocess.run(["pkill", "-f", work], capture_output=True)
         shutil.rmtree(work, ignore_errors=True)
     return status

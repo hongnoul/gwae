@@ -1,6 +1,5 @@
 name: e2e
 
-# macOS is the deployment target; e2e runs there.
 
 on:
   schedule:

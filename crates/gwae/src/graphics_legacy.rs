@@ -1,9 +1,3 @@
-//! Bounded compatibility for quiet Kitty Unicode-placeholder producers.
-//!
-//! Child commands are never replayed. Direct pixels and a sanitized, validated
-//! PNG are re-encoded into canonical quiet commands in a process-wide host ID
-//! namespace. Retained command allocations are capped at 128 MiB per pane,
-//! with one additional <=32 MiB input transfer and bounded validation scratch.
 use std::cell::Cell as StateCell;
 use std::collections::BTreeMap;
 
@@ -279,12 +273,9 @@ pub struct Legacy {
     previous: StateCell<Option<Address>>,
 }
 impl Legacy {
-    /// Commit event for the last accepted APC, consumed by the pane router.
     pub fn take_committed_image(&mut self) -> Option<u32> {
         self.committed_image.take()
     }
-    /// Bumped on every image commit, placement update, or delete. Paired with
-    /// `Graphics::generation` as the pane's image-change token.
     pub fn revision(&self) -> u64 {
         self.revision
     }
@@ -302,7 +293,6 @@ impl Legacy {
     pub fn begin_row(&self) {
         self.previous.set(None);
     }
-    /// Resolve a hidden prefix cell without uploading it, before horizontal clipping.
     pub fn observe(&self, cell: Cell) {
         let _ = self.address(cell);
     }
@@ -456,7 +446,6 @@ impl Legacy {
         );
         self.committed_image = Some(id);
     }
-    /// Called for every APC. Deletes always abort assembly, including unsupported deletes.
     pub fn delete_command(&mut self, apc: &[u8]) {
         let Some((h, payload)) = parse(apc) else {
             self.abort_transfer();
@@ -475,7 +464,6 @@ impl Legacy {
         let Some(mode) = h.letter(b'd', b'a') else {
             return;
         };
-        // Virtual placements have no physical location: d=a/A never affects them.
         if !matches!(mode, b'i' | b'I' | b'r' | b'R') {
             return;
         }
@@ -558,8 +546,6 @@ impl Legacy {
         self.previous.set(result);
         result
     }
-    /// `pane` is the owning pane's id, forwarded to the host so retained
-    /// textures know which pane proved them live (or stale) each frame.
     pub fn cell(&self, pane: u64, mut cell: Cell, host: &mut Host) -> Cell {
         if cell.ch != PLACEHOLDER {
             self.previous.set(None);
@@ -1106,7 +1092,7 @@ mod tests {
         let mapped = l.cell(1, sparse, &mut h);
         assert_eq!(mapped.combining[1], DIACRITICS[2]);
         l.begin_row();
-        assert_eq!(l.cell(1, sparse, &mut h).ch, ' '); // High byte cannot inherit across rows.
+        assert_eq!(l.cell(1, sparse, &mut h).ch, ' ');
         rgb(&mut l, 7);
         l.begin_row();
         assert_eq!(l.cell(1, sparse, &mut h).combining[1], DIACRITICS[0]);
@@ -1295,7 +1281,6 @@ mod tests {
                 .3,
             8
         );
-        // Eight-by-eight RGBA Adam7 has 64*4 pixel bytes and 15 filter bytes.
         assert!(sanitize_png(&png(8, 8, 8, 6, 1, &vec![0; 271], &[])).is_some());
         assert!(sanitize_png(&png(8, 8, 8, 6, 1, &vec![0; 270], &[])).is_none());
     }

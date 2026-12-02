@@ -1,28 +1,10 @@
-//! Freshness checks: is there anything to upgrade to?
-
 use super::plan::{is_newer, parse_version, plan, tag_from_url, Plan};
 use super::source::{detect, probe, same_dir, state_dir, Facts, Receipt, Source};
 use super::{CHECK_INTERVAL, CURRENT, NET_TIMEOUT_SECS, NO_CHECK_ENV, REPO};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Ask GitHub which release is current.
-///
-/// Uses the `releases/latest` **redirect**, not `api.github.com`: the API is
-/// rate limited to 60 requests an hour per IP for unauthenticated callers,
-/// which is a limit shared by everyone behind one office NAT, and being
-/// silently rate-limited into "no updates ever" is the worst failure this
-/// feature could have. The redirect lands on `/releases/tag/vX.Y.Z`, so the
-/// tag is the answer.
-///
-/// The request is a HEAD with no body, no auth, and no query string: nothing
-/// about the machine or the installed version leaves it.
 pub fn latest_version() -> Result<String, String> {
-    // Test seam. The branch that *runs* an upgrade command only exists when a
-    // newer release exists, which no test can conjure on demand, so the one
-    // path that can execute something on a user's machine would otherwise be
-    // the only untested path in this module. Also useful for rehearsing an
-    // upgrade before a release is cut.
     if let Ok(v) = std::env::var("GWAE_UPDATE_LATEST") {
         return match parse_version(&v) {
             Some(_) => Ok(v.trim().trim_start_matches('v').to_string()),
@@ -55,26 +37,17 @@ pub fn latest_version() -> Result<String, String> {
     tag_from_url(&url).ok_or_else(|| format!("unexpected release URL: {url}"))
 }
 
-/// The platform's bit bucket, for `curl -o`. macOS-only: `/dev/null`.
 fn devnull() -> &'static str {
     "/dev/null"
 }
 
-// ---------------------------------------------------------------------------
-// Cadence: the cached answer
-// ---------------------------------------------------------------------------
-
-/// The cached result of the last check.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Cache {
-    /// Unix seconds of the last completed check.
     pub last_check: u64,
-    /// The version that check found.
     pub latest: String,
 }
 
 impl Cache {
-    /// Parse the cache file.
     pub fn parse(text: &str) -> Cache {
         let Ok(v) = toml::from_str::<toml::Value>(text) else {
             return Cache::default();
@@ -93,7 +66,6 @@ impl Cache {
         }
     }
 
-    /// Serialize the cache file.
     pub fn render(&self) -> String {
         format!(
             "# Written by gwae; safe to delete.\nlast_check = {}\nlatest = {:?}\n",
@@ -101,7 +73,6 @@ impl Cache {
         )
     }
 
-    /// Read the cache, or an empty one.
     pub fn load() -> Cache {
         cache_path()
             .and_then(|p| std::fs::read_to_string(p).ok())
@@ -109,9 +80,6 @@ impl Cache {
             .unwrap_or_default()
     }
 
-    /// Write the cache, best effort. A machine with an unwritable state
-    /// directory checks once per session instead of once per day, which is a
-    /// fine outcome for a failure nobody should be told about.
     pub fn store(&self) {
         let Some(p) = cache_path() else { return };
         if let Some(dir) = p.parent() {
@@ -120,18 +88,15 @@ impl Cache {
         let _ = std::fs::write(p, self.render());
     }
 
-    /// Whether this cache is old enough to re-check, given "now".
     pub fn is_stale(&self, now: u64) -> bool {
         now.saturating_sub(self.last_check) >= CHECK_INTERVAL.as_secs()
     }
 }
 
-/// Where the cached answer lives.
 pub fn cache_path() -> Option<PathBuf> {
     Some(state_dir()?.join("update.toml"))
 }
 
-/// Unix seconds now.
 pub fn now_unix() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -139,22 +104,10 @@ pub fn now_unix() -> u64 {
         .unwrap_or(0)
 }
 
-/// When the startup check is allowed to touch the network. Pure, so the
-/// policy is one testable function rather than a chain of `if`s at a call
-/// site that also owns a thread.
-///
-/// `env_off` is the [`NO_CHECK_ENV`] kill switch, which beats the config: a
-/// CI runner sets an env var, it does not rewrite a user's file.
 pub fn should_check(startup_enabled: bool, env_off: bool, cache: &Cache, now: u64) -> bool {
     startup_enabled && !env_off && cache.is_stale(now)
 }
 
-/// The one-line nudge shown when a newer version exists, e.g.
-/// `gwae 1.0.2 is out (you have 1.0.1) · run: brew upgrade gwae`.
-///
-/// It always ends in the *exact* command for this machine, because "an update
-/// is available" with no route is a notification that makes the reader do the
-/// research we already did.
 pub fn notice(current: &str, latest: &str, plan: &Plan) -> String {
     let how = match plan {
         Plan::Ask => "run: gwae upgrade".to_string(),
@@ -163,17 +116,6 @@ pub fn notice(current: &str, latest: &str, plan: &Plan) -> String {
     format!("gwae {latest} is out (you have {current}) · {how}")
 }
 
-// ---------------------------------------------------------------------------
-// The background check
-// ---------------------------------------------------------------------------
-
-/// Run the check on a background thread and hand back a slot that will hold
-/// the notice, if there is one.
-///
-/// Non-blocking by construction: startup must not wait on a network round
-/// trip, and a session that ends before the answer arrives simply never sees
-/// it. The thread is detached and writes exactly two things - the cache file
-/// and the slot.
 pub fn spawn_check(
     startup_enabled: bool,
     source: Source,
@@ -183,7 +125,6 @@ pub fn spawn_check(
     let cache = Cache::load();
     let now = now_unix();
 
-    // A fresh cache can answer immediately, without a thread or a request.
     if !env_off && startup_enabled && !cache.is_stale(now) && is_newer(CURRENT, &cache.latest) {
         let exe = std::env::current_exe().unwrap_or_default();
         let p = plan(source, &exe);
@@ -197,8 +138,6 @@ pub fn spawn_check(
     let out = std::sync::Arc::clone(&slot);
     std::thread::spawn(move || {
         let Ok(latest) = latest_version() else {
-            // A failed check is not news. It costs the user nothing and
-            // telling them their network is flaky is not gwae's job.
             return;
         };
         Cache {
@@ -217,13 +156,6 @@ pub fn spawn_check(
     slot
 }
 
-// ---------------------------------------------------------------------------
-// `gwae upgrade`
-// ---------------------------------------------------------------------------
-
-/// `gwae upgrade`: report the version, source, route, and latest release.
-/// Always check-only: prints the exact upgrade command but never executes it.
-/// Returns the process exit code.
 pub fn run_upgrade(configured: Option<Source>) -> i32 {
     let facts = probe(configured);
     let source = detect(&facts);
@@ -232,9 +164,6 @@ pub fn run_upgrade(configured: Option<Source>) -> i32 {
     println!("gwae {CURRENT}");
     println!("  binary:  {}", facts.exe.display());
     println!("  source:  {}{}", source.as_str(), provenance(&facts));
-    // Printed on every path, including "up to date". "How would this machine
-    // upgrade?" is worth answering before the day it matters; an answer that
-    // only appears once a release exists is one nobody can check in advance.
     println!("  route:   {}", p.describe());
 
     let latest = match latest_version() {
@@ -250,10 +179,6 @@ pub fn run_upgrade(configured: Option<Source>) -> i32 {
     }
     .store();
 
-    // An unknown source is a real defect even when there is nothing to
-    // install today: the next release will find this machine unable to
-    // upgrade, and the fix is one config key the user can write right now.
-    // So this is checked before the up-to-date exit, not after it.
     if matches!(p, Plan::Ask) {
         println!("  latest:  {latest}");
         if let Some(r) = ignored_receipt(&facts) {
@@ -295,13 +220,9 @@ pub fn run_upgrade(configured: Option<Source>) -> i32 {
     for (prog, args) in &cmds {
         println!("  {prog} {}", args.join(" "));
     }
-    // Check-only by design: gwae prints the exact command but never executes
-    // a package manager itself.
     0
 }
 
-/// How the source was decided, appended to the `source:` line so the user can
-/// tell a fact from a guess.
 pub(crate) fn provenance(f: &Facts) -> String {
     if f.configured.is_some() {
         return " (from config)".to_string();
@@ -310,10 +231,6 @@ pub(crate) fn provenance(f: &Facts) -> String {
         if r.dir.as_os_str().is_empty() || same_dir(f.exe.parent(), &r.dir) {
             return " (from install receipt)".to_string();
         }
-        // A receipt exists but describes a different install (e.g. the binary
-        // was copied elsewhere, or a second install lives on PATH first).
-        // Say so: otherwise "detected from path" reads as "gwae knows nothing",
-        // when it actually knows something that just does not apply here.
         return format!(
             " (detected from path; install receipt for {} ignored)",
             r.dir.display()
@@ -322,8 +239,6 @@ pub(crate) fn provenance(f: &Facts) -> String {
     " (detected from path)".to_string()
 }
 
-/// A receipt that exists but must not speak for this binary, because the
-/// binary no longer sits in the directory the receipt names.
 pub(crate) fn ignored_receipt(f: &Facts) -> Option<&Receipt> {
     let r = f.receipt.as_ref()?;
     if r.dir.as_os_str().is_empty() || same_dir(f.exe.parent(), &r.dir) {
@@ -332,9 +247,6 @@ pub(crate) fn ignored_receipt(f: &Facts) -> Option<&Receipt> {
     Some(r)
 }
 
-/// A y/N prompt on stdin. `false` when stdin is not a terminal, so a piped
-/// `gwae upgrade` reports the plan and stops rather than acting on a
-/// The `gwae doctor` line: source, route, and what the last check found.
 pub fn doctor_line(configured: Option<Source>, startup_enabled: bool) -> String {
     let facts = probe(configured);
     let source = detect(&facts);
@@ -376,8 +288,6 @@ mod tests {
         assert_eq!(Cache::parse(&c.render()), c);
         assert!(!c.is_stale(c.last_check + 3600));
         assert!(c.is_stale(c.last_check + CHECK_INTERVAL.as_secs()));
-        // A corrupt cache reads as "never checked", which re-checks at any
-        // real clock time (the epoch itself is not a time anyone runs at).
         assert!(Cache::parse("garbage {").is_stale(now_unix()));
         assert_eq!(Cache::parse("garbage {"), Cache::default());
     }

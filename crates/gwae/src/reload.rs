@@ -1,86 +1,14 @@
-//! Hot reload: replace gwae's own binary in place, keeping every pane alive.
-//!
-//! gwae is daemon-free (ADR-003 reversed, ADR-011), so there is no server to
-//! keep panes running while the client restarts. That made every code change
-//! cost a full restart: quit, lose four agents mid-task, relaunch, re-open
-//! everything. The usual fix is a dev-only daemon, which is worse than it
-//! looks: the dev build and the shipped build stop being the same program, so
-//! bugs hide in whichever path you are not running that day.
-//!
-//! The mechanism used instead needs no daemon at all. A PTY master fd is just
-//! a file descriptor, and file descriptors survive `execve` when their
-//! close-on-exec flag is cleared. So gwae can hand its own panes to a *new
-//! image of itself*:
-//!
-//! ```text
-//! old image                              new image (same pid)
-//! ─────────                              ────────────────────
-//! serialize layout + fds + pids  ──┐
-//! clear FD_CLOEXEC on each master  │
-//! restore the terminal             │
-//! execve(own path) ────────────────┴──>  read handover, adopt fds,
-//!                                        reinstall signal handlers,
-//!                                        repaint from the children's
-//!                                        own scrollback
-//! ```
-//!
-//! The pid never changes, the children are never signalled, and the shell in
-//! each pane does not learn that anything happened.
-//!
-//! ## What is verified, and what is merely hoped
-//!
-//! Three facts this design rests on were measured before it was written, not
-//! assumed (see `tests/reload_e2e.rs`, which asserts them against the real
-//! binary):
-//!
-//! 1. A PTY master fd survives `execve` and still reads, writes, and accepts
-//!    `TIOCSWINSZ` afterwards.
-//! 2. `Layout` already round-trips through serde, so the pane tree needs no
-//!    parallel representation.
-//! 3. **Signal handlers do not survive `execve`.** They are reset to
-//!    `SIG_DFL`. This is the dangerous one: a reloaded gwae that forgets to
-//!    reinstall them still *looks* fine, and then leaks every pane's
-//!    background jobs the next time the host window is closed. [`adopt`] is
-//!    therefore responsible for re-arming [`crate::reap`] before anything
-//!    else can go wrong, and a teardown test covers exactly that.
-//!
-//! ## Why this is gated
-//!
-//! Enabled by `GWAE_DEV_RELOAD=1` only. The failure mode of a subtly wrong
-//! reload is not a bad frame, it is orphaned agent processes on a user's
-//! machine, so the shipped default stays "restart like before" until the
-//! teardown tests have lived in CI for a while. The same mechanism is what
-//! upgrade-in-place will use once it does ship.
-
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-/// Environment variable carrying the handover file path across the `execve`.
-///
-/// The state travels in a file rather than in the variable itself because it
-/// contains a pane tree; the variable is just the pointer. Its presence is
-/// also the signal that this process *is* a reload, which is why [`handover`]
-/// removes it from the environment as soon as it is read: a pane that later
-/// spawns a child must not inherit a stale pointer.
 pub const HANDOVER_VAR: &str = "GWAE_RELOAD_HANDOVER";
 
-/// Environment variable that opts a session into hot reload at all.
 #[allow(dead_code)]
 pub const ENABLE_VAR: &str = "GWAE_DEV_RELOAD";
 
-/// Environment variable that opts a dev session into *automatic* rebuilds:
-/// the running image watches its own sources and runs the build itself, so
-/// `make dev` needs no manual `make dev-build` step. Implies nothing on its
-/// own: the session still only execs into a binary that builds cleanly and
-/// proves loadable, so a broken tree never disturbs the live panes.
 #[allow(dead_code)]
 pub const WATCH_VAR: &str = "GWAE_DEV_WATCH";
 
-/// Whether this session rebuilds its own binary when sources change.
-///
-/// Off unless explicitly asked for. Gated separately from [`ENABLE_VAR`]
-/// because the exec path is the dangerous part (orphaned processes on a
-/// wrong reload); the watch only *builds*, and a failed build is invisible.
 #[allow(dead_code)]
 pub fn watch_enabled() -> bool {
     matches!(
@@ -89,38 +17,12 @@ pub fn watch_enabled() -> bool {
     )
 }
 
-/// Shared, bounded buffer of a build child's output.
-///
-/// `Arc<Mutex<..>>` because the drain threads write it and the event loop
-/// reads it when the child exits.
 #[allow(dead_code)]
 pub type BuildLog = std::sync::Arc<std::sync::Mutex<String>>;
 
-/// Largest tail kept from a build's output, in bytes.
-///
-/// The overlay only ever shows the last lines, and a long build (or a crate
-/// that warns in a loop) would otherwise grow this without bound for the life
-/// of the session.
 #[allow(dead_code)]
 const BUILD_LOG_CAP: usize = 64 * 1024;
 
-/// Continuously drain a build child's stdout and stderr into a shared buffer.
-///
-/// **This is what keeps the build from deadlocking, and the deadlock is not
-/// hypothetical.** A pipe is a fixed kernel buffer (64KB on macOS). The event
-/// loop polls the child with `try_wait` and never reads, so a build that
-/// out-talks that buffer blocks in `write` and stays blocked: the child never
-/// exits, so `try_wait` returns `None` forever, so nothing ever drains the
-/// pipe. Worse, the wedged `cargo` still holds the target lock, so every later
-/// build in the workspace blocks behind it, and the only symptom in the UI is
-/// a HUD pill that spins forever. (Found one stuck 30+ minutes at 0.06s CPU
-/// with no `rustc` children.)
-///
-/// Both pipes must be drained, not just stderr: cargo writes to both, and
-/// either one filling is enough to stop the child.
-///
-/// Returns immediately; the threads end at EOF, which the child's exit
-/// guarantees.
 #[allow(dead_code)]
 pub fn drain_build_output(child: &mut std::process::Child) -> BuildLog {
     let log: BuildLog = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
@@ -143,10 +45,6 @@ pub fn drain_build_output(child: &mut std::process::Child) -> BuildLog {
                         if let Ok(mut s) = log.lock() {
                             s.push_str(&String::from_utf8_lossy(&buf[..n]));
                             if s.len() > BUILD_LOG_CAP {
-                                // Keep the tail, and cut on a char boundary:
-                                // slicing mid-UTF-8 would panic, and build
-                                // output is full of non-ASCII (arrows in
-                                // rustc diagnostics, paths).
                                 let mut cut = s.len() - BUILD_LOG_CAP / 2;
                                 while cut < s.len() && !s.is_char_boundary(cut) {
                                     cut += 1;
@@ -162,7 +60,6 @@ pub fn drain_build_output(child: &mut std::process::Child) -> BuildLog {
     log
 }
 
-/// The last `max_lines` lines of a drained build log, for the error overlay.
 #[allow(dead_code)]
 pub fn build_log_tail(log: &BuildLog, max_lines: usize) -> String {
     let Ok(text) = log.lock() else {
@@ -173,7 +70,6 @@ pub fn build_log_tail(log: &BuildLog, max_lines: usize) -> String {
     lines[start..].join("\n")
 }
 
-/// Human phase of an in-flight dev rebuild, for the HUD status pill.
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuildPhase {
@@ -182,31 +78,17 @@ pub enum BuildPhase {
     Signing,
 }
 
-/// Outcome of one finished `cargo build` attempt.
 #[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub enum BuildOutcome {
-    /// The binary is newer and `is_loadable` passed: safe to exec.
     Ready,
-    /// The build failed or the image is unloadable: stay on this image.
-    /// Carries the first error line for the on-demand overlay.
     Failed(String),
 }
 
-/// The newest mtime under the watched source roots, if any are readable.
-///
-/// Roots are resolved from the current exe (`target/debug/gwae` ->
-/// workspace root): `crates/`, `Cargo.toml`, `Cargo.lock`. No watcher
-/// dependency: one walk per poll at the config-poll rate is negligible
-/// next to the render loop, mirroring the config mtime approach.
 #[allow(dead_code)]
 pub fn source_mtime() -> Option<std::time::SystemTime> {
     let exe = std::env::current_exe().ok()?;
-    // `.../target/debug/gwae` -> `...` (workspace root).
-    let root = exe
-        .parent()? // debug/
-        .parent()? // target/
-        .parent()?; // workspace root
+    let root = exe.parent()?.parent()?.parent()?;
     let mut newest: Option<std::time::SystemTime> = None;
     fn consider(p: &std::path::Path, newest: &mut Option<std::time::SystemTime>) {
         if let Ok(md) = std::fs::metadata(p) {
@@ -217,8 +99,6 @@ pub fn source_mtime() -> Option<std::time::SystemTime> {
                 if let Ok(rd) = std::fs::read_dir(p) {
                     for e in rd.flatten() {
                         let path = e.path();
-                        // Skip build artifacts and VCS state: they churn
-                        // without meaning anything changed.
                         if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
                             if name == "target" || name == ".git" {
                                 continue;
@@ -236,8 +116,6 @@ pub fn source_mtime() -> Option<std::time::SystemTime> {
     newest
 }
 
-/// Classify build stderr into a HUD phase: dependency compilation reads as
-/// building, the final link step as linking. Best-effort only.
 #[allow(dead_code)]
 pub fn classify_phase(line: &str) -> BuildPhase {
     if line.contains("Linking") || line.contains("linking") {
@@ -247,7 +125,6 @@ pub fn classify_phase(line: &str) -> BuildPhase {
     }
 }
 
-/// First meaningful error line from `cargo build` output, for the overlay.
 #[allow(dead_code)]
 pub fn first_error_line(output: &str) -> String {
     output
@@ -260,9 +137,6 @@ pub fn first_error_line(output: &str) -> String {
         .unwrap_or_else(|| "build failed".to_string())
 }
 
-/// Outcome of one finished dev rebuild: the worst failure mode is exec'ing
-/// a half-written or unloadable binary, so every path that is not "fresh
-/// mtime plus loadable image" reports failure and the caller stays put.
 #[allow(dead_code)]
 pub fn build_outcome(
     build_ok: bool,
@@ -280,8 +154,6 @@ pub fn build_outcome(
         _ => false,
     };
     if !advanced {
-        // Nothing changed on disk (cached build): not a failure, but
-        // nothing to exec into either. Report it as a quiet non-event.
         return BuildOutcome::Failed(String::new());
     }
     match is_loadable(exe) {
@@ -290,73 +162,33 @@ pub fn build_outcome(
     }
 }
 
-/// First line of an error, for one-line toasts and overlays.
 #[allow(dead_code)]
 fn first_line(e: &str) -> String {
     e.lines().next().unwrap_or(e).trim().to_string()
 }
 
-/// One pane, as it must be described to the next image of gwae.
-///
-/// Deliberately tiny: a raw fd, the pid it belongs to, and the size it was
-/// last given. Everything else about a pane (its grid contents, its scroll
-/// position, its OSC 133 status) is *recoverable* or cheap to lose, and
-/// carrying it would mean versioning a much larger structure across builds
-/// that are by definition different code.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PaneHandover {
-    /// The layout's id for this pane, so the tree and the fds can be rejoined.
     pub id: u64,
-    /// The PTY master file descriptor, inherited across the exec.
     pub fd: i32,
-    /// The pane's root process, re-registered with the reaper on the far side.
     pub pid: Option<u32>,
-    /// Logical grid size, so the new image can rebuild a grid of the right
-    /// shape without resizing the child (which would reflow its output).
     pub cols: u16,
     pub rows: u16,
 }
 
-/// Everything the next image of gwae needs to continue this session.
-///
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Handover {
-    /// The serialized pane tree.
     pub layout: gwae_layout::Layout,
-    /// The panes, by layout id.
     pub panes: Vec<PaneHandover>,
-    /// The spawn directory in force when the reload happened, so a `⌥+d`
-    /// choice is not silently forgotten by the new image.
     pub spawn_dir: Option<PathBuf>,
-    /// The binary that was running, purely so the new image can log what it
-    /// replaced when a reload misbehaves.
     pub from: PathBuf,
-    /// Retired: milliseconds the old image had been up when it exec'd. It
-    /// once fed the activity heuristic's quiet timers, which are gone.
-    /// Still written for handover compatibility, never read. Defaults to 0.
     #[serde(default)]
     pub boot_ago_ms: u64,
-    /// The pane focused at the last `⌥+d` pick, if focus has not left it,
-    /// so a fresh pick keeps outranking that pane's cwd across the exec.
-    /// Defaults to `None` for old handovers.
     #[serde(default)]
     pub hatchery_owner: Option<u64>,
 }
 
 impl Handover {
-    /// Write the handover to a temp file and return its path.
-    ///
-    /// A file in the temp dir rather than a pipe or an env blob: it survives
-    /// the exec without a reader on the other end, it is trivially
-    /// inspectable when a reload goes wrong, and it is bounded in size in a
-    /// way an environment variable is not.
-    ///
-    /// JSON rather than the config file's TOML: `Layout` keys its pane map by
-    /// integer pane id, which TOML cannot express at all. The alternative was
-    /// to reshape the layout model to suit a transport format, which would be
-    /// the tail wagging the dog. `serde_json` is already in the tree (it is
-    /// how `gwae-layout` verifies its own round trip) and the "std + serde
-    /// only" rule binds that pure library, not this binary.
     #[allow(dead_code)]
     pub fn write(&self) -> Result<PathBuf, String> {
         let path = std::env::temp_dir().join(format!("gwae-reload-{}.json", std::process::id()));
@@ -365,16 +197,8 @@ impl Handover {
         Ok(path)
     }
 
-    /// Read and delete the handover left by the previous image, if this
-    /// process is a reload at all.
-    ///
-    /// The file is removed immediately: it names file descriptors, which are
-    /// meaningless to any later process, and leaving it behind would let a
-    /// crash-and-restart loop adopt fds that have since been recycled.
     pub fn take() -> Option<Handover> {
         let path = std::env::var_os(HANDOVER_VAR)?;
-        // Remove from the environment before anything can spawn a child that
-        // would otherwise inherit a pointer to a consumed handover.
         std::env::remove_var(HANDOVER_VAR);
         let text = std::fs::read_to_string(&path).ok();
         let _ = std::fs::remove_file(&path);
@@ -392,10 +216,6 @@ impl Handover {
     }
 }
 
-/// Whether hot reload is enabled for this session.
-///
-/// Off unless explicitly asked for. See the module docs: a wrong reload leaks
-/// processes, so this stays opt-in until the teardown tests have earned it.
 #[allow(dead_code)]
 pub fn enabled() -> bool {
     matches!(
@@ -404,17 +224,10 @@ pub fn enabled() -> bool {
     )
 }
 
-/// Clear the close-on-exec flag on `fd` so it survives `execve`.
-///
-/// `portable-pty` sets `FD_CLOEXEC` on every master it opens, which is the
-/// right default (a pane's child must not inherit other panes' fds). Reload
-/// is the one moment we want the opposite, and only for the process that is
-/// about to replace itself.
 #[cfg(unix)]
 #[allow(dead_code)]
 pub fn make_inheritable(fd: i32) -> Result<(), String> {
     use std::io::Error;
-    // Safety: `fcntl` with a fd this process owns; failures are reported.
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
     if flags == -1 {
         return Err(format!("F_GETFD on {fd}: {}", Error::last_os_error()));
@@ -432,29 +245,6 @@ pub fn make_inheritable(_fd: i32) -> Result<(), String> {
     Err("hot reload is unix-only".into())
 }
 
-/// Whether `exe` is a binary this machine will actually let us `exec`.
-///
-/// This exists because of a failure mode that is fatal and completely silent.
-/// On macOS, a Mach-O binary carries a code signature (ad-hoc, for a locally
-/// built one). Overwriting that file in place — which is exactly what
-/// `cargo build` and `make install` do — can leave the on-disk image with a
-/// signature the kernel rejects. `execve` then does not fail with an errno
-/// that could be reported; **the kernel SIGKILLs the process mid-exec**. The
-/// old image is already gone, so a reload that hits this takes the whole
-/// session and every pane with it, with nothing in any log:
-///
-/// ```text
-/// AMFI: '/path/to/gwae' has no CMS blob?
-/// proc 1234: load code signature error 2 for file "gwae"
-/// ASP: Security policy would not allow process: 1234
-/// ```
-///
-/// (Found the hard way: the reload appeared to "do nothing", and the session
-/// died. The kernel log above was the only evidence it happened at all.)
-///
-/// So the new image is *proved loadable in a throwaway child* before this
-/// process commits to becoming it. A child that dies costs one `fork`; the
-/// process that skips this check costs the user their whole session.
 #[cfg(unix)]
 #[allow(dead_code)]
 pub fn is_loadable(exe: &std::path::Path) -> Result<(), String> {
@@ -472,8 +262,6 @@ pub fn is_loadable(exe: &std::path::Path) -> Result<(), String> {
     {
         use std::os::unix::process::ExitStatusExt;
         if let Some(sig) = out.status.signal() {
-            // 9 here is the code-signing kill described above, not a crash in
-            // gwae's own startup.
             return Err(format!(
                 "new binary was killed by signal {sig} on exec                  (code signature invalid? try `codesign -f -s - {}`)",
                 exe.display()
@@ -492,25 +280,12 @@ pub fn is_loadable(_exe: &std::path::Path) -> Result<(), String> {
     Err("hot reload is unix-only".into())
 }
 
-/// The binary to exec: this process's own path.
-///
-/// Resolved fresh rather than remembered from argv, because the whole point
-/// is that the file at this path has *changed* since we started.
 #[allow(dead_code)]
 pub fn own_path() -> Result<PathBuf, String> {
     let path = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
     Ok(undeleted(path))
 }
 
-/// Strip Linux's `" (deleted)"` marker from a `/proc/self/exe` path.
-///
-/// A rebuild replaces the file, which unlinks the inode this process is
-/// running. Linux then resolves `/proc/self/exe` to `"<path> (deleted)"`,
-/// which is not the name of any file: stat'ing it fails, so the watcher
-/// never sees the new build's mtime and a reload never fires. macOS
-/// resolves by path and never shows this. The suffix is only dropped when
-/// the literal path does not exist but the trimmed one does, so a real file
-/// whose name ends in `" (deleted)"` is still handled correctly.
 #[allow(dead_code)]
 fn undeleted(path: PathBuf) -> PathBuf {
     const MARKER: &str = " (deleted)";
@@ -531,23 +306,11 @@ fn undeleted(path: PathBuf) -> PathBuf {
     }
 }
 
-/// The mtime of the running binary, used to notice a rebuild.
 #[allow(dead_code)]
 pub fn binary_mtime(path: &std::path::Path) -> Option<std::time::SystemTime> {
     std::fs::metadata(path).ok()?.modified().ok()
 }
 
-/// Replace this process with a fresh image of `exe`, carrying `handover`.
-///
-/// On success this function does not return: the process's code is replaced
-/// while its pid, its open file descriptors, and its children all stay put.
-/// On failure it returns an error and the caller must carry on running, since
-/// the panes are still perfectly alive.
-///
-/// The caller is responsible for restoring the terminal first (leaving raw
-/// mode and the alternate screen). Terminal modes are kernel tty state, not
-/// process state, so they are *not* reset by the exec: a new image that
-/// assumed cooked mode would inherit raw mode and behave bizarrely.
 #[cfg(unix)]
 #[allow(dead_code)]
 pub fn exec_into(
@@ -557,9 +320,6 @@ pub fn exec_into(
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
 
-    // Prove the new image can actually be loaded *before* this process
-    // commits to becoming it. See [`is_loadable`]: the failure mode is a
-    // silent SIGKILL during `execve`, which would take every pane with it.
     is_loadable(exe)?;
     for p in &handover.panes {
         make_inheritable(p.fd)?;
@@ -568,19 +328,11 @@ pub fn exec_into(
     std::env::set_var(HANDOVER_VAR, &path);
 
     let cexe = CString::new(exe.as_os_str().as_bytes()).map_err(|e| format!("exe path: {e}"))?;
-    // argv[0] only; every other input is either in the handover or in the
-    // environment, and re-passing the original arguments would re-run
-    // one-shot startup behaviour (`run <cmd>` would spawn the command again).
     let argv = [cexe.as_ptr(), std::ptr::null()];
-    // Safety: `execvp` with a NUL-terminated argv. It only returns on error.
-    // Safety: `execv` with a NUL-terminated argv. It only returns on error.
     unsafe {
         libc::execv(cexe.as_ptr(), argv.as_ptr());
     }
     let err = std::io::Error::last_os_error();
-    // The exec failed, so this image is still running and still owns the
-    // panes. Clean up the handover we were about to use, and un-set the
-    // pointer, so a later successful reload does not find this stale file.
     std::env::remove_var(HANDOVER_VAR);
     let _ = std::fs::remove_file(&path);
     Err(format!("execv {}: {err}", exe.display()))
@@ -600,16 +352,8 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    /// Serializes the tests that touch process-wide environment variables.
-    ///
-    /// `HANDOVER_VAR` and `ENABLE_VAR` are global state, and cargo runs tests
-    /// in threads of one process, so two of these racing produce failures
-    /// that look like real bugs and vanish when run alone. (They did exactly
-    /// that: green in isolation, red in the full workspace run.)
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    /// Take [`ENV_LOCK`], ignoring poisoning: a panic in one env test must not
-    /// cascade into unrelated failures in the others.
     fn env_guard() -> std::sync::MutexGuard<'static, ()> {
         ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -633,8 +377,6 @@ mod tests {
 
     #[test]
     fn old_handover_without_clock_field_still_parses() {
-        // `boot_ago_ms` defaults: a handover written by the previous
-        // image loads with zero gap rather than failing.
         let text = r#"{"layout":{"rows":[],"panes":{},"focus":{"row":0,"column":0,"pane":0},"next_pane":0,"next_row":0},"panes":[],"spawn_dir":null,"from":"/bin/gwae"}"#;
         let back: Handover = serde_json::from_str(text).expect("old handover parses");
         assert_eq!(back.boot_ago_ms, 0);
@@ -642,15 +384,12 @@ mod tests {
 
     #[test]
     fn build_outcome_demands_fresh_mtime_and_loadable_image() {
-        // A failed build never execs, whatever the mtime says.
         let exe = std::path::Path::new("/bin/sh");
         let before = binary_mtime(exe);
         assert!(matches!(
             build_outcome(false, "error: boom", exe, before),
             BuildOutcome::Failed(_)
         ));
-        // A "successful" build that changed nothing is a quiet non-event
-        // (empty message), not a failure and not a reload.
         assert!(matches!(
             build_outcome(true, "", exe, before),
             BuildOutcome::Failed(m) if m.is_empty()
@@ -666,23 +405,11 @@ mod tests {
         assert_eq!(first_error_line("all good"), "build failed");
     }
 
-    /// A child that out-talks the pipe buffer must still finish.
-    ///
-    /// This is a regression test for a real deadlock, so it asserts against
-    /// the failing shape first. `try_wait` never reads, so an undrained child
-    /// writing more than one pipe buffer (64KB) blocks in `write` forever:
-    /// it never exits, so `try_wait` never reports it, so nothing ever drains
-    /// the pipe. The wedged `cargo` keeps the target lock the whole time,
-    /// which is what blocked every other build in the workspace.
-    ///
-    /// ~256KB of output, several times the buffer, so the undrained case
-    /// cannot pass by luck on a platform with a roomier pipe.
     #[test]
     fn a_chatty_build_finishes_only_when_its_output_is_drained() {
         fn spawn_chatty() -> std::process::Child {
             std::process::Command::new("sh")
                 .arg("-c")
-                // Both streams, since draining only one still wedges.
                 .arg(
                     "i=0; while [ $i -lt 2000 ]; do \
                      echo 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'; \
@@ -707,7 +434,6 @@ mod tests {
             false
         }
 
-        // The bug: polled but never drained, it wedges.
         let mut undrained = spawn_chatty();
         let undrained_finished = finishes_within(&mut undrained, Duration::from_secs(5));
         let _ = undrained.kill();
@@ -720,7 +446,6 @@ mod tests {
              test's output and the test is no longer proving anything"
         );
 
-        // The fix: drained continuously, it completes.
         let mut drained = spawn_chatty();
         let log = drain_build_output(&mut drained);
         assert!(
@@ -730,8 +455,6 @@ mod tests {
         );
         let _ = drained.wait();
 
-        // And the output is actually captured, since the error overlay reads
-        // it. Give the drain threads a moment to see EOF.
         std::thread::sleep(Duration::from_millis(300));
         let tail = build_log_tail(&log, 40);
         assert!(
@@ -741,17 +464,10 @@ mod tests {
         );
     }
 
-    /// The captured log is bounded, and never split mid-character.
-    ///
-    /// A long build would otherwise grow this for the life of the session.
-    /// The truncation keeps the tail, so it must cut on a `char` boundary:
-    /// slicing a `String` inside a UTF-8 sequence panics, and build output is
-    /// full of non-ASCII (rustc's arrows, box drawing, paths).
     #[test]
     fn the_build_log_stays_bounded_without_splitting_a_character() {
         let mut child = std::process::Command::new("sh")
             .arg("-c")
-            // Multi-byte characters, so a byte-offset cut would panic.
             .arg("i=0; while [ $i -lt 3000 ]; do printf '→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→→\\n'; i=$((i+1)); done")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
@@ -767,15 +483,12 @@ mod tests {
             len <= BUILD_LOG_CAP,
             "the build log must stay bounded: {len} > {BUILD_LOG_CAP}"
         );
-        // Reaching here without a panic is the UTF-8 assertion: an unaligned
-        // cut would have aborted the drain thread inside the mutex.
         assert!(
             build_log_tail(&log, 5).contains('→'),
             "the tail must still be readable text after truncation"
         );
     }
 
-    /// A build with nothing to say is not an error.
     #[test]
     fn draining_a_silent_child_yields_an_empty_tail() {
         let mut child = std::process::Command::new("true")
@@ -808,9 +521,6 @@ mod tests {
         std::env::set_var(HANDOVER_VAR, &path);
         let back = Handover::take().expect("take");
         assert_eq!(back, h);
-        // Consumed exactly once: the file is gone and so is the pointer, so a
-        // later process cannot adopt file descriptors that no longer mean
-        // anything.
         assert!(!path.exists(), "handover file should be consumed");
         assert!(std::env::var_os(HANDOVER_VAR).is_none());
         assert!(Handover::take().is_none());
@@ -819,8 +529,6 @@ mod tests {
     #[test]
     fn a_corrupt_handover_starts_fresh_instead_of_dying() {
         let _env = env_guard();
-        // Losing a session is bad; refusing to start is worse. A damaged
-        // handover must degrade to a normal launch.
         let path =
             std::env::temp_dir().join(format!("gwae-reload-bad-{}.json", std::process::id()));
         std::fs::write(&path, "{not json").unwrap();
@@ -855,7 +563,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn make_inheritable_clears_cloexec() {
-        // A pipe is a stand-in for a PTY master: same fd semantics.
         let mut fds = [0i32; 2];
         assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
         let fd = fds[0];
@@ -887,11 +594,6 @@ mod tests {
 mod deleted_path_tests {
     use super::*;
 
-    /// A replaced binary is still watchable by its real path.
-    ///
-    /// Linux reports `/proc/self/exe` as `"<path> (deleted)"` after a rebuild
-    /// unlinks the running image, and stat'ing that name fails, so the hot
-    /// reload watcher would never see the new build.
     #[test]
     fn a_replaced_binary_resolves_back_to_its_real_path() {
         let dir = std::env::temp_dir().join(format!("gwae-deleted-{}", std::process::id()));
@@ -911,14 +613,11 @@ mod deleted_path_tests {
             "the watcher can stat the resolved path"
         );
 
-        // An existing path is never rewritten, including a real file whose
-        // own name ends in the marker.
         assert_eq!(undeleted(real.clone()), real);
         let literal = dir.join("odd (deleted)");
         std::fs::write(&literal, b"real file").expect("write literal file");
         assert_eq!(undeleted(literal.clone()), literal);
 
-        // Nothing on disk: keep the reported name rather than inventing one.
         let missing = dir.join("absent (deleted)");
         assert_eq!(undeleted(missing.clone()), missing);
         std::fs::remove_dir_all(&dir).ok();

@@ -1,5 +1,3 @@
-//! PTY pane ownership: types, spawning, adoption, teardown, sync (verbatim move from `tui/mod.rs`).
-
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::mpsc::Sender;
@@ -17,26 +15,13 @@ use crate::geometry::CellPixels;
 use super::shell::default_shell;
 use super::shell::shell_split;
 
-/// How a pane's PTY is owned.
-///
-/// A pane gwae spawned itself owns a `portable_pty` master. A pane *adopted*
-/// across a hot reload owns only a raw file descriptor: the master survived
-/// the `execve`, but `portable_pty`'s `UnixMasterPty` is a private type that
-/// cannot be rebuilt from a fd, so there is nothing to reconstruct.
-///
-/// That turns out not to matter. gwae asks a master for exactly two things,
-/// resize and a writer, and both are plain `ioctl`/`write` on the fd. This
-/// enum is the whole cost of supporting adopted panes.
 pub enum PaneIo {
-    /// Spawned by this image of gwae.
     Owned(Box<dyn MasterPty + Send>),
-    /// Inherited from the previous image across a hot reload.
     #[cfg(unix)]
     Inherited(std::os::fd::RawFd),
 }
 
 impl PaneIo {
-    /// Tell the kernel the pane's new logical size, so the child re-lays out.
     pub fn resize(&self, size: PtySize) -> Result<(), String> {
         match self {
             PaneIo::Owned(m) => m.resize(size).map_err(|e| e.to_string()),
@@ -48,7 +33,6 @@ impl PaneIo {
                     ws_xpixel: size.pixel_width,
                     ws_ypixel: size.pixel_height,
                 };
-                // Safety: TIOCSWINSZ on a PTY master fd this process owns.
                 let rc = unsafe { libc::ioctl(*fd, libc::TIOCSWINSZ, &ws) };
                 if rc == -1 {
                     Err(std::io::Error::last_os_error().to_string())
@@ -59,8 +43,6 @@ impl PaneIo {
         }
     }
 
-    /// The raw fd, when there is one. Used to hand the pane to the next image
-    /// of gwae during a reload.
     #[cfg(unix)]
     pub fn raw_fd(&self) -> Option<std::os::fd::RawFd> {
         use std::os::fd::AsRawFd;
@@ -71,20 +53,8 @@ impl PaneIo {
     }
 }
 
-/// A pane's child process, which after a reload is a pid we inherited rather
-/// than a `Child` we can `wait` on.
-///
-/// The distinction matters for teardown: `kill_pane_tree` signals a process
-/// *group* and walks `ps` output, both of which need only a pid. Reaping an
-/// adopted pane is therefore identical to reaping a spawned one, which is the
-/// property that keeps the no-leaked-processes guarantee true across reloads.
 pub enum PaneProc {
-    /// Spawned by this image; we are its parent and can reap it.
     Owned(Box<dyn PtyChild + Send + Sync>),
-    /// Inherited across a reload. Same pid, same process group, but this
-    /// image never called `fork`, so there is no `Child` to wait on. (The pid
-    /// is still ours: `execve` preserves the process, so the children were
-    /// never reparented.)
     #[cfg(unix)]
     Adopted(Option<u32>),
 }
@@ -98,63 +68,39 @@ impl PaneProc {
         }
     }
 
-    /// Best-effort direct kill, complementing the group signal and tree walk
-    /// in [`kill_pane_tree`].
     pub fn kill(&mut self) {
         match self {
             PaneProc::Owned(c) => {
                 let _ = c.kill();
             }
             #[cfg(unix)]
-            PaneProc::Adopted(Some(pid)) => {
-                // Safety: `kill(2)` on a pid we are the parent of; ESRCH when
-                // it has already exited, which is ignored.
-                unsafe {
-                    libc::kill(*pid as libc::pid_t, libc::SIGKILL);
-                }
-            }
+            PaneProc::Adopted(Some(pid)) => unsafe {
+                libc::kill(*pid as libc::pid_t, libc::SIGKILL);
+            },
             #[allow(unreachable_patterns)]
             _ => {}
         }
     }
 }
 
-/// A PTY-backed pane: its emulator grid plus the I/O handles.
 pub struct PtyPane {
     pub master: PaneIo,
     pub writer: Box<dyn Write + Send>,
     pub child: PaneProc,
     pub grid: Vt100Grid,
-    /// Last geometry successfully sent to the kernel, including pixel-only
-    /// font changes that do not alter character rows or columns.
     pub pty_size: PtySize,
     pub alive: bool,
     pub graphics_stream: crate::graphics_stream::Stream,
     pub graphics: crate::graphics::Graphics,
     pub legacy_images: crate::graphics_host::Legacy,
-    /// Phase 1 image isolation token: `None` until the pane carries image
-    /// traffic, bumped on every image commit/placement/delete, reset on
-    /// graphics clear. `Host::prepare_cached` skips panes whose token is
-    /// unchanged since the last prepared frame.
     pub image_activity: Option<u64>,
-    /// Phase 2 promotion: `Some` once sustained native image commits prove
-    /// this pane is an image viewer (e.g. tdf). A promoted pane paints only
-    /// its image tiles; grid text hides until demotion. The PTY stays live
-    /// for input; demotion restores full text painting with no state loss.
     pub image_view: Option<ImageView>,
-    /// Phase 2 streak accumulator: consecutive native commits with no grid
-    /// text-screen change between them. Crate-visible so render tests can
-    /// build promoted-pane fixtures; production code uses the accessors.
     pub(crate) promote_streak: u32,
 }
 
-/// Phase 2 viewer promotion state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ImageView {
-    /// Image-activity token at promotion time. Later token changes (new
-    /// page, zoom) keep the promotion; only explicit demote clears it.
     pub promoted_at: u64,
-    /// Consecutive native commits observed when promotion fired (diagnostic).
     pub commits: u32,
 }
 
@@ -167,12 +113,8 @@ impl PtyPane {
     }
 }
 
-/// Native commits with no interleaving text-screen change needed to promote.
-/// A real viewer promotes on its first page; a pasted thumbnail never does.
 pub(crate) const IMAGE_PROMOTE_COMMITS: u32 = 2;
 
-/// Graphics placements use the cursor at their position in the byte stream,
-/// never the cursor after a whole PTY read. Replies go only to this child.
 pub(crate) fn feed_pane_output(
     pane: &mut PtyPane,
     bytes: &[u8],
@@ -252,10 +194,6 @@ pub(crate) fn feed_pane_output(
     pane.set_promote_streak(streak);
 }
 
-/// Message a background thread sends to the main loop: pane traffic from the
-/// per-pane PTY readers, or a host terminal event from the input forwarder.
-/// One channel means one blocking wait wakes on *any* event source, so a
-/// keystroke's echo never sits in a queue waiting for a poll tick to expire.
 pub(crate) enum PaneMsg {
     Output(PaneId, Vec<u8>),
     Exited(PaneId),
@@ -263,26 +201,6 @@ pub(crate) enum PaneMsg {
     Control(crate::control::ControlRequest),
 }
 
-/// Every process in the session led by `leader`, except the leader itself.
-///
-/// A pane's child is spawned on a PTY slave as a session leader, so its session
-/// id is its own pid, and everything the pane starts inherits that session:
-/// foreground commands, `cmd &` (job control gives it a *new process group*,
-/// but not a new session), `nohup cmd &` (nohup only ignores SIGHUP), and
-/// whole supervisor/worker trees built from those. Orphans that were
-/// reparented to init keep their session too, which a parent-link walk loses.
-///
-/// What is deliberately *not* returned: a process that called `setsid(2)`.
-/// Starting a new session is the POSIX way to say "I am leaving this terminal"
-/// (it is how tmux, ssh ControlMaster, gpg-agent, language-server daemons and
-/// the shared jcode server detach). tmux and screen honour it by only hanging
-/// up the pane's session; an earlier version of this walk followed `ppid`
-/// links instead and SIGKILLed such daemons whenever the pane that happened to
-/// start them closed, which took every other pane's shared server down with
-/// it.
-///
-/// Membership is read with `getsid(2)` per pid from a `ps` snapshot because
-/// macOS `ps -o sess` reports a kernel pointer, not a session id.
 #[cfg(unix)]
 pub(crate) fn session_members(leader: u32) -> Vec<u32> {
     let Ok(out) = std::process::Command::new("ps")
@@ -297,19 +215,13 @@ pub(crate) fn session_members(leader: u32) -> Vec<u32> {
         .filter_map(|l| l.trim().parse::<u32>().ok())
         .collect::<Vec<_>>();
     members_of_session(leader, &pids, |pid| {
-        // Safety: `getsid(2)` only reads kernel state; a pid that has exited
-        // since the snapshot returns -1 (ESRCH) and is skipped.
         let sid = unsafe { libc::getsid(pid as libc::pid_t) };
         (sid > 0).then_some(sid as u32)
     })
 }
 
-/// Pure core of [`session_members`]: filter `pids` to those whose session id
-/// (per `sid_of`) is `leader`, excluding the leader and pid 0/1.
 #[cfg(unix)]
 fn members_of_session(leader: u32, pids: &[u32], sid_of: impl Fn(u32) -> Option<u32>) -> Vec<u32> {
-    // A pane root is never init; refusing leader <= 1 means a bogus id can
-    // never turn this into "every process in session 1".
     if leader <= 1 {
         return Vec::new();
     }
@@ -325,47 +237,19 @@ fn members_of_session(leader: u32, pids: &[u32], sid_of: impl Fn(u32) -> Option<
     out
 }
 
-/// Terminate a pane and everything it left running.
-///
-/// `Child::kill` signals only the process gwae spawned. That is enough for
-/// the common cases (the shell's own foreground and background jobs die with
-/// it, because they share its process group and get the hangup), but it is
-/// *not* enough for a job that left the pane's process group without leaving
-/// its session: `nohup cmd &`, or `cmd &` under job control.
-/// Those survived a force-quit and kept running invisibly after the window
-/// they belonged to was gone, which is exactly the "I quit gwae, why is this
-/// still running" case. Quitting is documented as terminating everything in
-/// the panes, so signal every process in the pane's session too. Processes
-/// that called `setsid` to start their own session are left alone, the same
-/// contract tmux and screen keep (see [`session_members`]).
-///
-/// SIGKILL, not SIGTERM: this path is only ever reached from an explicit,
-/// already-confirmed teardown (force quit, or closing a pane), where the
-/// user has said to stop things now and a process that ignores SIGTERM
-/// would otherwise leak exactly as before.
 pub(crate) fn kill_pane_tree(child: &mut PaneProc) {
     #[cfg(unix)]
     {
-        // Snapshot the session *before* killing the root, so the list is
-        // taken while the leader still pins the session id.
         let root = child.process_id();
         let kids = root.map(session_members).unwrap_or_default();
         if let Some(p) = root {
-            // The pane's own jobs live in its process group (it is a session
-            // leader on a PTY). Signal the group first: that reaches jobs the
-            // `ps` snapshot could miss because they were reparented between
-            // the walk and the kill.
             unsafe {
                 libc::kill(-(p as libc::pid_t), libc::SIGKILL);
             }
-            // This pane is being torn down deliberately, so the exit-time
-            // reaper must not try again on a pid the OS may have recycled.
             crate::reap::unregister(p);
         }
         child.kill();
         for pid in kids {
-            // Safety: `kill(2)` with a pid we just read from `ps`. A pid that
-            // has already exited returns ESRCH, which is ignored.
             unsafe {
                 libc::kill(pid as libc::pid_t, libc::SIGKILL);
             }
@@ -377,12 +261,6 @@ pub(crate) fn kill_pane_tree(child: &mut PaneProc) {
     }
 }
 
-/// Spawn a PTY running `cmd` at the given grid size, wiring a reader thread.
-/// `host_cols` is the full host viewport width (0 when unknown): exported as
-/// GWAE_HOST_COLS so pane programs that render to fit (pdfpane) can predict
-/// the column widths `cycle-width` will produce and pre-render for them
-/// before the first resize ever lands. A hint only: panes must still track
-/// SIGWINCH, and a host resize after spawn simply ages the hint.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_pane(
     id: PaneId,
@@ -426,10 +304,6 @@ fn spawn_pane_env(
     for a in &argv[1..] {
         cb.arg(a);
     }
-    // The spawn directory (config `agent_dir`, `--dir`, or the `⌥+d`
-    // picker). `None` inherits gwae's own cwd, which is the pre-feature
-    // behavior. Set before spawn only: a pane's cwd is the child's business
-    // afterwards.
     if let Some(dir) = cwd {
         cb.cwd(dir);
     }
@@ -446,8 +320,6 @@ fn spawn_pane_env(
     }
     let child = slave.spawn_command(cb).map_err(|e| format!("spawn: {e}"))?;
     drop(slave);
-    // Register before anything else can fail: from here on, however gwae
-    // dies (signal, panic, early return), this pane and its jobs are killed.
     if let Some(p) = child.process_id() {
         crate::reap::register(p);
     }
@@ -493,9 +365,6 @@ fn spawn_pane_env(
     })
 }
 
-/// Spawn a plain shell pane, then queue `input` plus a newline on its tty in
-/// one write, exactly as if typed. The shell reads it once its line editor
-/// is up; nothing waits for readiness and nothing is quoted or hidden.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_shell_with_input(
     id: PaneId,
@@ -518,18 +387,6 @@ pub(crate) fn spawn_shell_with_input(
     Ok(pane)
 }
 
-/// Rebuild a pane around a PTY master fd inherited from the previous image of
-/// gwae across a hot reload.
-///
-/// The child is untouched: it was never signalled, never reparented, and does
-/// not know a reload happened. All that is rebuilt here is gwae's own side —
-/// a reader thread, a writer, and an empty grid of the right shape.
-///
-/// The grid starts blank because the previous image's grid contents were not
-/// carried across (they are large, and versioning them across two builds that
-/// are by definition different code is a bad trade). The pane repaints as
-/// soon as its child writes anything; [`nudge_repaint`] asks it to do so
-/// immediately.
 #[cfg(unix)]
 pub(crate) fn adopt_pane(
     id: PaneId,
@@ -541,30 +398,19 @@ pub(crate) fn adopt_pane(
 ) -> Result<PtyPane, String> {
     use std::os::fd::FromRawFd;
 
-    // Re-register with the reaper first. Signal handlers do *not* survive
-    // execve, so until `reap::install()` runs and these pids are back in the
-    // registry, a SIGTERM would leave every pane's background jobs running.
-    // This ordering is the whole reason adoption is not just "make a struct".
     if let Some(p) = pid {
         crate::reap::register(p);
     }
 
-    // Two independent handles on the same PTY: one for the blocking reader
-    // thread, one for writes from the main loop. `dup` rather than sharing,
-    // so closing one does not hang up the other.
-    // Safety: `fd` was inherited across execve and named in the handover; it
-    // is a live PTY master this process owns.
     let read_fd = unsafe { libc::dup(fd) };
     if read_fd == -1 {
         return Err(format!("dup pane fd: {}", std::io::Error::last_os_error()));
     }
-    // Safety: `read_fd` is a fresh descriptor owned solely by this File.
     let reader_file = unsafe { std::fs::File::from_raw_fd(read_fd) };
     let write_fd = unsafe { libc::dup(fd) };
     if write_fd == -1 {
         return Err(format!("dup pane fd: {}", std::io::Error::last_os_error()));
     }
-    // Safety: as above, a fresh descriptor with a single owner.
     let writer_file = unsafe { std::fs::File::from_raw_fd(write_fd) };
 
     let tid = id;
@@ -591,7 +437,6 @@ pub(crate) fn adopt_pane(
         writer: Box::new(writer_file),
         child: PaneProc::Adopted(pid),
         grid: Vt100Grid::new(GridSize { cols, rows }),
-        // Refresh even if character geometry survived reload unchanged.
         pty_size: PtySize {
             cols,
             rows,
@@ -608,59 +453,16 @@ pub(crate) fn adopt_pane(
     })
 }
 
-/// Ask every adopted pane's child to repaint, so a reloaded screen is not
-/// blank until the user types.
-///
-/// An adopted pane's grid starts empty (contents are not carried across the
-/// exec), so the child has to redraw *everything*. Getting that to happen
-/// without typing into the pane is subtler than it looks.
-///
-/// What does not work, and why:
-///
-/// 1. **Writing `Ctrl-L`** (the original shape). Only a shell reads `\x0c` as
-///    "redraw"; to a full-screen program it is an ordinary key. jcode binds it
-///    to terminal-style clear, so every reload pushed the agent transcript
-///    off-screen and left the pane black. Any byte written here is input, and
-///    input means guessing at the child's keymap.
-/// 2. **Re-asserting the same size**, with or without a hand-delivered
-///    `SIGWINCH`. The kernel only raises the signal when the winsize actually
-///    changes, and ratatui's `Terminal::flush` diffs each frame against its
-///    *own* previous buffer, which still holds the pre-reload frame.
-///    `autoresize` only force-clears when the area changed, so the diff comes
-///    out empty: the child dutifully "repaints" and writes nothing. Measured
-///    against a real ratatui app: 25 bytes, none of them content.
-/// 3. **Growing and restoring back to back.** Both `ioctl`s land before the
-///    child is scheduled, so it only ever observes the final size and the
-///    change collapses to case 2. Also measured at 25 bytes.
-///
-/// What works is a size change the child can actually *observe*: grow by one
-/// row, let it run, then restore. It then repaints its full surface (measured:
-/// 92 bytes, content included) and ends at exactly the size it started with.
-///
-/// This returns the panes that still need restoring, so the caller can do it
-/// after a short delay instead of blocking the event loop in a sleep. See
-/// [`RepaintRestore`].
-///
-/// Growing rather than shrinking is deliberate: a pane on the normal screen
-/// can never scroll content off the top on the way out, and the restore is
-/// what returns it to the true size. Nothing is ever written to the child.
 #[must_use = "the pane sizes must be restored or every pane is left one row too tall"]
 pub(crate) fn nudge_repaint(panes: &mut HashMap<PaneId, PtyPane>) -> RepaintRestore {
     let mut pending = Vec::new();
     for (id, p) in panes.iter_mut() {
-        // A height change, not a width one: changing width makes
-        // text-wrapping children rewrap twice, which is visible. Alt-screen
-        // programs (every agent TUI) have no scrollback to disturb at all.
         let grown = PtySize {
             rows: p.pty_size.rows.saturating_add(1),
             ..p.pty_size
         };
         if p.master.resize(grown).is_ok() {
             pending.push((*id, p.pty_size));
-            // Record what the kernel now has, so the state stays honest. The
-            // sizing pass in the event loop must also *skip* covered panes
-            // (see [`RepaintRestore::covers`]): correcting the "wrong" size
-            // right back would collapse the nudge into case 3 above.
             p.pty_size = grown;
         }
     }
@@ -670,22 +472,8 @@ pub(crate) fn nudge_repaint(panes: &mut HashMap<PaneId, PtyPane>) -> RepaintRest
     }
 }
 
-/// How long a repaint nudge leaves the pane one row taller before restoring.
-///
-/// The child has to be scheduled in between or it never sees two distinct
-/// sizes and never fully repaints (see [`nudge_repaint`] case 3). 50ms was
-/// measured sufficient against a real ratatui app on an idle machine, but a
-/// child that polls its size (rather than handling `SIGWINCH`) can sleep
-/// through a window that short when the machine is loaded, so this is set well
-/// above the measurement. It costs nothing: it is a deadline for one extra
-/// `ioctl`, not a sleep, and the loop keeps painting throughout. Still an
-/// order of magnitude below the several seconds a reload already takes.
 pub(crate) const REPAINT_SETTLE: std::time::Duration = std::time::Duration::from_millis(400);
 
-/// The second half of a repaint nudge: sizes to put back, and when.
-///
-/// Carried rather than slept on so the event loop keeps painting and stays
-/// responsive to input while the panes are momentarily one row taller.
 #[derive(Debug)]
 pub(crate) struct RepaintRestore {
     pending: Vec<(PaneId, PtySize)>,
@@ -693,9 +481,6 @@ pub(crate) struct RepaintRestore {
 }
 
 impl Default for RepaintRestore {
-    /// An empty restore, owed to nobody. `Instant` has no `Default`, and the
-    /// timestamp is meaningless while `pending` is empty (every method checks
-    /// that first), so "now" is the honest placeholder.
     fn default() -> Self {
         Self {
             pending: Vec::new(),
@@ -705,32 +490,18 @@ impl Default for RepaintRestore {
 }
 
 impl RepaintRestore {
-    /// Whether anything is still waiting to be restored.
     pub(crate) fn is_pending(&self) -> bool {
         !self.pending.is_empty()
     }
 
-    /// Whether this pane is mid-nudge, deliberately one row taller.
-    ///
-    /// The event loop's sizing pass must leave such a pane alone: it would
-    /// otherwise "correct" the grown size on the very next iteration, before
-    /// the child was ever scheduled, which collapses the nudge into the
-    /// unobservable back-to-back change it exists to avoid (case 3 in
-    /// [`nudge_repaint`]).
     pub(crate) fn covers(&self, id: PaneId) -> bool {
         self.pending.iter().any(|(pid, _)| *pid == id)
     }
 
-    /// When the restore is due, so the caller can bound its wait and not
-    /// oversleep past it.
     pub(crate) fn due_at(&self) -> Instant {
         self.at
     }
 
-    /// Restore the real sizes once the settle window has passed.
-    ///
-    /// A no-op until then, and a no-op forever after: a pane that was closed
-    /// in the meantime is simply skipped, since the restore is keyed by id.
     pub(crate) fn maybe_apply(&mut self, panes: &mut HashMap<PaneId, PtyPane>) -> bool {
         if self.pending.is_empty() || Instant::now() < self.at {
             return false;
@@ -738,10 +509,6 @@ impl RepaintRestore {
         for (id, size) in self.pending.drain(..) {
             if let Some(p) = panes.get_mut(&id) {
                 if p.master.resize(size).is_ok() {
-                    // An adopted pane's stored size has zeroed pixel metrics
-                    // on purpose; writing it back makes the sizing pass (which
-                    // no longer skips this pane) reassert the real metrics in
-                    // this same iteration.
                     p.pty_size = size;
                 }
             }
@@ -750,8 +517,6 @@ impl RepaintRestore {
     }
 }
 
-/// Use the same drawable geometry before spawn and on every resize. A child
-/// may measure its terminal immediately, before the first compositor frame.
 pub(crate) fn pane_grid_sizes(
     layout: &Layout,
     host: GridSize,
@@ -768,8 +533,6 @@ pub(crate) fn pane_grid_sizes(
                 (
                     pid,
                     GridSize {
-                        // Match TerminalGrid's minimum wide-glyph-safe width,
-                        // even when only a clipped sliver is drawable.
                         cols: size.cols.max(2),
                         rows: size.rows.max(1),
                     },
@@ -779,14 +542,6 @@ pub(crate) fn pane_grid_sizes(
         .collect()
 }
 
-/// Kill any pane whose id is no longer in the layout, and spawn missing ones.
-///
-/// `focused_cwd` is a one-shot spawn directory that outranks `cwd` for the
-/// panes spawned *by this call* (existing panes are never touched): it is
-/// the focused pane's live working directory, captured when the user
-/// pressed `⌥+;`, so the new harness opens where the work is. The session
-/// `spawn_dir` stays untouched — the next spawn with no readable cwd
-/// falls back to it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sync_panes(
     layout: &mut Layout,
@@ -806,7 +561,6 @@ pub(crate) fn sync_panes(
             }
         }
     }
-    // Remove panes that disappeared.
     panes.retain(|pid, pane| {
         if wanted.contains(pid) {
             true
@@ -815,8 +569,6 @@ pub(crate) fn sync_panes(
             false
         }
     });
-    // Spawn missing panes. Every pane is a shell; a queued spec (from `⌥+;`
-    // or `gwae spawn`) types its line into the new shell once.
     for (pid, size) in pane_grid_sizes(layout, geometry.0, cfg) {
         if panes.contains_key(&pid) {
             continue;
@@ -860,9 +612,6 @@ mod tests {
 
     #[test]
     fn session_membership_is_by_sid_not_ancestry() {
-        // 100 leads the pane session. 101 is a job, 102 a nohupped orphan
-        // reparented to init (still sid 100), 200 a setsid daemon the pane
-        // started (own session), 1 is init.
         let sids = [(1, 1), (100, 100), (101, 100), (102, 100), (200, 200)];
         let sid_of = |pid| sids.iter().find(|(p, _)| *p == pid).map(|(_, s)| *s);
         let pids: Vec<u32> = sids.iter().map(|(p, _)| *p).collect();
@@ -872,10 +621,8 @@ mod tests {
     #[test]
     fn session_membership_refuses_init_and_vanished_pids() {
         let pids = [1, 5, 6];
-        // Session 1 must never expand to "everything init leads".
         assert!(members_of_session(1, &pids, |_| Some(1)).is_empty());
         assert!(members_of_session(0, &pids, |_| Some(0)).is_empty());
-        // A pid that exited between `ps` and `getsid` (None) is skipped.
         assert_eq!(
             members_of_session(5, &pids, |p| (p == 6).then_some(5)),
             vec![6]
@@ -885,8 +632,6 @@ mod tests {
     #[test]
     fn live_setsid_child_is_outside_our_session() {
         use std::os::unix::process::CommandExt;
-        // Lead a fresh session so the test owns an isolated sid, then start
-        // one plain child (same session) and one setsid child (new session).
         let mut leader = std::process::Command::new("/bin/sh");
         leader.args([
             "-c",
@@ -904,7 +649,6 @@ mod tests {
         while session_members(lpid).is_empty() && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        // Give the setsid child time to fork, detach, and exec.
         std::thread::sleep(std::time::Duration::from_millis(300));
         let members = session_members(lpid);
         let daemon = std::process::Command::new("pgrep")
@@ -950,8 +694,6 @@ mod tests {
         };
         assert_eq!(master.get_size().unwrap(), size);
 
-        // The original owner keeps this fd alive. Exercise exactly the ioctl
-        // path used by a pane adopted after exec, without spawning a child.
         let inherited = PaneIo::Inherited(owned.raw_fd().unwrap());
         let next = CellPixels {
             width: 10,
@@ -962,13 +704,6 @@ mod tests {
         assert_eq!(master.get_size().unwrap(), next);
     }
 
-    /// The reload repaint must not inject input into the child, and must put
-    /// the pane back at exactly the size it started with.
-    ///
-    /// The nudge used to write `Ctrl-L` into every pane, which is a redraw in
-    /// a plain shell but a real command in jcode (terminal-style clear): a hot
-    /// reload wiped the agent transcript and left the pane black. It now asks
-    /// for a repaint with a brief, observable size change and no bytes at all.
     #[test]
     fn reload_nudge_repaints_with_no_bytes_and_restores_the_size() {
         use std::io::Write;
@@ -1014,8 +749,6 @@ mod tests {
         )]);
 
         let mut restore = nudge_repaint(&mut panes);
-        // Phase one: the pane is deliberately one row taller, which is the
-        // only thing that makes a ratatui child redraw its whole surface.
         let grown = match &panes[&1].master {
             PaneIo::Owned(m) => m.get_size().expect("size after nudge"),
             #[cfg(unix)]
@@ -1029,8 +762,6 @@ mod tests {
         );
         assert!(restore.is_pending(), "the restore must still be owed");
 
-        // Phase two is time-gated, so it does nothing yet and everything once
-        // the window has passed.
         assert!(
             !restore.maybe_apply(&mut panes),
             "the restore must wait: applied immediately, the child never sees \
@@ -1058,13 +789,6 @@ mod tests {
         );
     }
 
-    /// Every adopted pane is nudged, and a pane that dies mid-nudge is not a
-    /// problem for the ones that live.
-    ///
-    /// A reload with four agents is the normal case this feature exists for,
-    /// and a pane whose process exits during the settle window is closed by
-    /// the loop, so the restore has to tolerate its id being gone rather than
-    /// panicking or skipping the rest.
     #[test]
     fn the_restore_covers_every_pane_and_tolerates_one_disappearing() {
         fn pane(size: PtySize) -> PtyPane {
@@ -1112,7 +836,6 @@ mod tests {
             );
         }
 
-        // A pane exits during the settle window and is dropped by the loop.
         panes.remove(&3);
         std::thread::sleep(REPAINT_SETTLE + std::time::Duration::from_millis(20));
         assert!(
@@ -1133,11 +856,6 @@ mod tests {
         }
     }
 
-    /// A session that never reloaded owes no restore and must not be nudged.
-    ///
-    /// `RepaintRestore::default()` is what a normal launch carries, so it has
-    /// to be inert: a stray resize on a fresh session would reflow every
-    /// pane's child for no reason.
     #[test]
     fn a_fresh_session_owes_no_repaint_restore() {
         let mut restore = RepaintRestore::default();
@@ -1149,8 +867,6 @@ mod tests {
         );
     }
 
-    // Exercise the actual pane event path without launching a child or writing
-    // to the host terminal. The inert inherited handles are never accessed.
     #[cfg(unix)]
     mod graphics_feed_tests {
         use super::super::super::input::focused_pane;
@@ -1240,8 +956,6 @@ mod tests {
             let cell = out[81];
             assert_eq!(cell.ch, crate::graphics_host::PLACEHOLDER);
             assert!(!cell.style.bold && !cell.style.underline && !cell.style.inverse);
-            // Unmapped child placeholders must never be interpreted as a host ID,
-            // including disabled graphics and test/preview renders without a host.
             panes
                 .get_mut(&pid)
                 .unwrap()
@@ -1266,12 +980,9 @@ mod tests {
         #[test]
         fn image_activity_token_tracks_commits_placements_and_clears() {
             let (mut pane, _) = pane_with_replies();
-            // Fresh pane: no image traffic, so `prepare_cached` skips it.
             assert_eq!(pane.image_activity, None);
-            // Plain text never advances the token.
             feed_pane_output(&mut pane, b"hello", true, true);
             assert_eq!(pane.image_activity, None);
-            // A native source commit advances it once.
             feed_pane_output(
                 &mut pane,
                 b"\x1b_Ga=T,i=7,f=24,s=1,v=1,C=1;AQID\x1b\\",
@@ -1279,7 +990,6 @@ mod tests {
                 true,
             );
             assert_eq!(pane.image_activity, Some(1));
-            // A no-op query changes no state: token holds.
             feed_pane_output(
                 &mut pane,
                 b"\x1b_Ga=q,i=7,f=24,s=1,v=1;AQID\x1b\\",
@@ -1288,11 +998,8 @@ mod tests {
             );
             assert_eq!(pane.image_activity, Some(1));
             assert!(pane.graphics.source(7).is_some());
-            // A re-display placement advances it again.
             feed_pane_output(&mut pane, b"\x1b_Ga=p,i=7,C=1\x1b\\", true, true);
             assert_eq!(pane.image_activity, Some(2));
-            // Alternate-screen entry clears graphics state: token resets so
-            // the host cache cannot serve stale tiles.
             feed_pane_output(&mut pane, b"\x1b[?1049h", true, true);
             assert_eq!(pane.image_activity, None);
         }
@@ -1300,8 +1007,6 @@ mod tests {
         #[test]
         fn promotion_disabled_never_promotes_even_on_sustained_commits() {
             let (mut pane, _) = pane_with_replies();
-            // `image_pane = "off"`: commits still land (image_activity
-            // advances, tiles still paint inline), but no promotion fires.
             for id in [7, 8, 9] {
                 feed_pane_output(
                     &mut pane,
@@ -1320,7 +1025,6 @@ mod tests {
         fn sustained_native_commits_promote_to_image_view() {
             let (mut pane, _) = pane_with_replies();
             assert_eq!(pane.image_view, None);
-            // First commit: streak 1, below threshold, no promotion.
             feed_pane_output(
                 &mut pane,
                 b"\x1b_Ga=T,i=7,f=24,s=1,v=1,C=1;AQID\x1b\\",
@@ -1329,7 +1033,6 @@ mod tests {
             );
             assert_eq!(pane.image_view, None);
             assert_eq!(pane.promote_streak(), 1);
-            // Second commit with no text-screen change between: promoted.
             feed_pane_output(
                 &mut pane,
                 b"\x1b_Ga=T,i=8,f=24,s=1,v=1,C=1;AQID\x1b\\",
@@ -1343,7 +1046,6 @@ mod tests {
                     commits: 2,
                 })
             );
-            // Further commits keep the promotion; the fired-at count stays.
             feed_pane_output(
                 &mut pane,
                 b"\x1b_Ga=T,i=9,f=24,s=1,v=1,C=1;AQID\x1b\\",
@@ -1356,15 +1058,12 @@ mod tests {
         #[test]
         fn queries_placements_and_single_thumbnails_never_promote() {
             let (mut pane, _) = pane_with_replies();
-            // One commit alone is a thumbnail, not a viewer.
             feed_pane_output(
                 &mut pane,
                 b"\x1b_Ga=T,i=7,f=24,s=1,v=1,C=1;AQID\x1b\\",
                 true,
                 true,
             );
-            // Queries and placements change image state but are not commits:
-            // the streak holds at 1 and no promotion fires.
             feed_pane_output(
                 &mut pane,
                 b"\x1b_Ga=q,i=7,f=24,s=1,v=1;AQID\x1b\\",
@@ -1374,7 +1073,6 @@ mod tests {
             feed_pane_output(&mut pane, b"\x1b_Ga=p,i=7,C=1\x1b\\", true, true);
             assert_eq!(pane.image_view, None);
             assert_eq!(pane.promote_streak(), 1);
-            // Legacy placeholder traffic never promotes either.
             feed_pane_output(
                 &mut pane,
                 b"\x1b_Ga=T,U=1,q=2,i=7,p=1,f=24,s=1,v=1,c=1,r=1;AQID\x1b\\",
@@ -1396,12 +1094,10 @@ mod tests {
                 );
             }
             assert!(pane.image_view.is_some());
-            // Alternate-screen entry clears graphics, demotes, resets streak.
             feed_pane_output(&mut pane, b"\x1b[?1049h", true, true);
             assert_eq!(pane.image_view, None);
             assert_eq!(pane.promote_streak(), 0);
             assert_eq!(pane.image_activity, None);
-            // A fresh streak can promote again after demotion.
             for id in [7, 8] {
                 feed_pane_output(
                     &mut pane,
@@ -1415,12 +1111,6 @@ mod tests {
 
         #[test]
         fn native_eviction_pressure_leaves_legacy_images_alone() {
-            // Legacy (quiet Unicode-placeholder) images live in a separate
-            // store with their own budget. Native quota-pressure eviction must
-            // neither drop legacy images nor be blocked by them: fill the
-            // native store with the tdf shape (fresh id per page + soft
-            // deletes), commit one legacy image, and confirm both survive
-            // with the native page still placed.
             let (mut pane, _) = pane_with_replies();
             for id in 2..2 + crate::graphics::MAX_IMAGES as u32 {
                 feed_pane_output(&mut pane, b"\x1b_Ga=d,d=a\x1b\\", true, true);
@@ -1722,8 +1412,6 @@ mod tests {
                 assert_ne!(pane.grid.screen_epoch(), epoch, "mode {mode}");
                 assert!(pane.graphics.source(1).is_none(), "mode {mode}");
                 assert!(pane.graphics.placements().is_empty(), "mode {mode}");
-                // Alternate-screen invalidation must discard partial transfers,
-                // not just remove the already-visible placement.
                 feed_pane_output(&mut pane, b"\x1b_Gm=0;AQID\x1b\\", true, true);
                 assert!(pane.graphics.source(9).is_none(), "mode {mode}");
                 assert!(pane.graphics.placements().is_empty(), "mode {mode}");

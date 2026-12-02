@@ -1,5 +1,3 @@
-//! TUI: the M0 render/event loop (single process, one focused row).
-
 use std::collections::HashMap;
 use std::io::Write;
 use std::sync::mpsc::channel;
@@ -87,7 +85,6 @@ use shell::agent_gateway_cmd;
 pub use shell::{default_shell, shell_split};
 use title::emit_title;
 
-/// Rectangle in cells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Rect {
     pub(crate) x: u16,

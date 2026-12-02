@@ -1,9 +1,3 @@
-//! gwae-term: the emulator facade.
-//!
-//! Isolates the terminal-emulation crate behind a single `TermGrid` trait so
-//! swapping the backend touches exactly one crate. The Alacritty core reflows
-//! primary-screen text and scrollback when pane widths change.
-
 mod compat;
 
 mod apc;

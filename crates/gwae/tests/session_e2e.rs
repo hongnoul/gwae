@@ -1,12 +1,3 @@
-//! End-to-end: session save/restore (`GWAE_SESSION_RESTORE=1`).
-//!
-//! gwae is daemon-free, so "attach" means resurrection: the saved layout +
-//! cwd state must survive a force quit and rebuild on the next launch. These
-//! tests drive the real binary in a real PTY and assert on what the user
-//! sees: a saved state file after quitting, and a relaunched pane whose
-//! `pwd` is the directory the old pane lived in.
-
-// Unix-only end to end: real PTYs and sh syntax throughout.
 #![cfg(unix)]
 
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
@@ -36,9 +27,6 @@ fn temp_root() -> PathBuf {
 }
 
 impl Session {
-    /// Launch gwae with session restore on, from `cwd`, with extra `args`.
-    /// The state dir is pinned inside the temp root via XDG_STATE_HOME so
-    /// tests never touch the real machine's saved session.
     fn start(root: &Path, cwd: &Path, args: &[&str]) -> Session {
         std::fs::write(root.join("gwae/gwae.toml"), "startup_panes = 1\n").expect("write config");
         let pair = native_pty_system()
@@ -57,7 +45,6 @@ impl Session {
         cmd.env("TERM", "xterm-256color");
         cmd.env("SHELL", "/bin/sh");
         cmd.env("GWAE_SESSION_RESTORE", "1");
-        // No native modifier poll: headless CI.
         cmd.env("GWAE_NO_NATIVE_MODIFIERS", "1");
         cmd.cwd(cwd);
         for a in args {
@@ -92,7 +79,6 @@ impl Session {
         self.writer.flush().expect("flush");
     }
 
-    /// Send the force-quit chord and confirm it.
     fn force_quit(&mut self) {
         self.writer.write_all(b"\x1bQ").expect("write chord");
         self.writer.flush().expect("flush");
@@ -101,7 +87,6 @@ impl Session {
         self.writer.flush().expect("flush");
     }
 
-    /// Drain output until quiet (bounded), returning everything seen.
     fn drain(&self) -> String {
         let mut out = Vec::new();
         let mut idle = 0;
@@ -139,17 +124,12 @@ fn session_file(root: &Path) -> PathBuf {
     root.join("state/gwae/session.json")
 }
 
-/// The whole feature, user's-eye view: quit a session, relaunch, and the
-/// pane is back in the directory the old one lived in.
 #[test]
 fn a_quit_session_resurrects_in_its_old_directory() {
     let root = temp_root();
     let proj = root.join("proj-alpha");
     std::fs::create_dir_all(&proj).expect("mkdir proj");
 
-    // First life: one shell pane (`run sh` keeps the startup command out of
-    // the test), started in `proj`, long enough for a save tick (SAVE_POLL
-    // is 2s; wait past it) then force quit.
     let mut s = Session::start(&root, &proj, &["run", "sh"]);
     std::thread::sleep(Duration::from_millis(400));
     s.send_line("echo first-life-marker");
@@ -169,8 +149,6 @@ fn a_quit_session_resurrects_in_its_old_directory() {
         "the saved pane cwd must name the project dir; got: {json}"
     );
 
-    // Second life: launched from the *root* (not the project), so a correct
-    // restore must come from the state file, not inheritance.
     let mut s2 = Session::start(&root, &root, &[]);
     std::thread::sleep(Duration::from_millis(800));
     s2.send_line("pwd");
@@ -191,8 +169,6 @@ fn a_quit_session_resurrects_in_its_old_directory() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// `--new` is the discard path: the next launch must NOT resurrect, and the
-/// old state must be archived, not deleted.
 #[test]
 fn dash_dash_new_discards_but_archives_the_saved_session() {
     let root = temp_root();
@@ -205,8 +181,6 @@ fn dash_dash_new_discards_but_archives_the_saved_session() {
     s.wait_exit();
     assert!(session_file(&root).exists(), "state must exist after quit");
 
-    // Relaunch with --new from the root: the old state must be archived
-    // and the fresh pane must sit in the root, not in proj-beta.
     let mut s2 = Session::start(&root, &root, &["--new", "run", "sh"]);
     std::thread::sleep(Duration::from_millis(800));
     s2.send_line("pwd");
@@ -224,8 +198,6 @@ fn dash_dash_new_discards_but_archives_the_saved_session() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// Exiting the last pane's process by hand ends the session for good: no
-/// ghost strip on the next launch.
 #[test]
 fn exiting_the_last_pane_ends_the_session_not_saves_it() {
     let root = temp_root();
@@ -234,7 +206,6 @@ fn exiting_the_last_pane_ends_the_session_not_saves_it() {
 
     let mut s = Session::start(&root, &proj, &["run", "sh"]);
     std::thread::sleep(Duration::from_millis(3000));
-    // A save has happened by now; `exit` must then discard it.
     s.send_line("exit");
     s.wait_exit();
     assert!(

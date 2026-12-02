@@ -1,10 +1,3 @@
-//! Serialization notes for the layout model.
-//!
-//! `Layout` derives `Serialize`/`Deserialize` directly so the binary can dump
-//! the whole tree via `Alt+Shift+d`. Round-trip identity is verified in tests
-//! below (`serde_json` is a dev-dependency only; the library keeps its
-//! std + serde surface, per the monorepo rules).
-
 #[cfg(test)]
 mod tests {
     use crate::{Layout, Width};
@@ -30,9 +23,6 @@ mod tests {
 
     #[test]
     fn legacy_pane_status_is_ignored_on_load() {
-        // Handovers and session files from older gwae carried a `status`
-        // per pane. It is no longer part of the wire format: any value must
-        // still parse, and the loaded pane starts as `Plain`.
         use crate::Pane;
         for st in ["Plain", "Running", "Idle", "Failed", "Done", "Sparkling"] {
             let json = format!(r#"{{"id":7,"status":"{st}"}}"#);

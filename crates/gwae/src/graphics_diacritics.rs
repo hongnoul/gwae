@@ -1,6 +1,3 @@
-// Kitty protocol row/column addressing, derived from Unicode 6.0 data.
-// Source: https://raw.githubusercontent.com/kovidgoyal/kitty/master/gen/rowcolumn-diacritics.txt
-// Only protocol indices 0..255 are needed: larger images are tiled.
 pub const DIACRITICS: [char; 256] = [
     '\u{305}', '\u{30d}', '\u{30e}', '\u{310}', '\u{312}', '\u{33d}', '\u{33e}', '\u{33f}',
     '\u{346}', '\u{34a}', '\u{34b}', '\u{34c}', '\u{350}', '\u{351}', '\u{352}', '\u{357}',

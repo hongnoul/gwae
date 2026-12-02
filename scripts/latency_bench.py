@@ -164,7 +164,6 @@ def run(name, cmd, home, chord, settle=4.0):
         sp = bench_spawn(m, chord)
         out["spawn_ttfb_ms"] = stats([a for a,_,_ in sp])
         out["spawn_quiesce_ms"] = stats([b for _,b,_ in sp])
-    # RSS of the direct child (and, for herdr, note server separately outside)
     try:
         rss = int(os.popen(f"ps -o rss= -p {m.pid}").read().strip() or 0)
         out["client_rss_mb"] = round(rss/1024,1)
@@ -182,9 +181,6 @@ if __name__ == "__main__":
     elif which == "herdr":
         r = run("herdr", ["/Users/justinhong/.local/bin/herdr"], "/tmp/muxbench/home_herdr", b"\x02v")
     elif which == "tmux":
-        # Isolated server socket + config: default settings except the pane
-        # command is pinned to `/bin/zsh -f` so spawn quiesce is comparable
-        # with the gwae/herdr runs (identical shell, no rc files).
         conf = "/tmp/muxbench/tmux.conf"
         with open(conf, "w") as f:
             f.write('set -g default-command "/bin/zsh -f"\n')

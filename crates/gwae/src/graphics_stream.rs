@@ -1,28 +1,9 @@
-//! Ordered, bounded extraction of Kitty graphics APCs from one pane's output.
-//!
-//! Only a literal `ESC _ G` introducer is intercepted. Everything else is
-//! returned as text, including incomplete UTF-8, CSI, and opaque control
-//! strings. The terminal parser, not this splitter, interprets those bytes.
-//!
-//! Consumers must feed both `Text` and complete `Apc` bytes to their terminal
-//! parser in event order. The parser swallows APCs, but still needs their ESC
-//! cancellation/ST transitions if an earlier CSI or control string was cut
-//! short. Handle a graphics command after feeding its APC, before feeding the
-//! next event. An `Oversized` event drops the packet instead: feed CAN to the
-//! terminal parser to cancel any preceding partial sequence, never fake an ACK.
-
-/// Maximum complete graphics APC length, including its five framing bytes.
 pub const MAX_APC_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// Ordinary bytes, unchanged and in order. May end inside UTF-8 or CSI.
     Text(Vec<u8>),
-    /// One complete `ESC _ G ... ESC \\` packet, including query (`a=q`) packets.
     Apc(Vec<u8>),
-    /// One packet exceeded the limit. No payload or success reply is supplied.
-    /// Its remaining bytes are discarded through ST, or until CAN/SUB cancels
-    /// it. Embedded escape sequences do not escape this discard mode.
     Oversized,
 }
 
@@ -37,13 +18,10 @@ enum Opaque {
 enum State {
     #[default]
     Ground,
-    // true: one literal ESC is buffered. false: ESC plus an intervening C0
-    // control/DEL was already emitted, so no literal ESC_G match is possible.
     Escape(bool),
     EscapeIntermediate,
     Csi,
     Opaque(Opaque),
-    // Exactly ESC_ is buffered; the next byte decides graphics versus ordinary APC.
     ApcStart,
     Graphics,
     GraphicsEscape,
@@ -51,9 +29,6 @@ enum State {
     DiscardEscape,
 }
 
-/// A streaming splitter belonging to exactly one pane. Retained storage never
-/// exceeds 64 KiB plus the finite parser state; non-graphics strings are never
-/// buffered. Returned owned events can of course be as large as the input text.
 #[derive(Debug, Default)]
 pub struct Stream {
     state: State,
@@ -65,8 +40,6 @@ impl Stream {
         let mut events = Vec::new();
         let mut text = Vec::new();
         for &byte in input {
-            // A malformed APC's pending ESC starts a new escape sequence. The
-            // same following byte must be interpreted again in Escape state.
             loop {
                 match self.state {
                     State::Ground => {
@@ -117,8 +90,6 @@ impl Stream {
                     }
                     State::Opaque(kind) => {
                         if byte == 0x1b {
-                            // VT ESC cancels OSC/DCS/APC and starts a fresh
-                            // escape. It is not opaque payload until a later ST.
                             self.state = State::Escape(true);
                         } else {
                             text.push(byte);
@@ -130,8 +101,6 @@ impl Stream {
                     }
                     State::ApcStart => {
                         if byte == b'G' {
-                            // Start at a power of two so Vec's geometric growth
-                            // cannot overshoot the 64 KiB retained-storage cap.
                             if self.apc.capacity() == 0 {
                                 self.apc = Vec::with_capacity(256);
                             }
@@ -140,8 +109,6 @@ impl Stream {
                         } else {
                             text.extend_from_slice(b"\x1b_");
                             self.state = State::Opaque(Opaque::Other);
-                            // Includes ESC, CAN and SUB: apply their normal VT
-                            // cancellation semantics rather than swallowing them.
                             continue;
                         }
                     }
@@ -168,14 +135,8 @@ impl Stream {
                                 flush_text(&mut text, &mut events);
                                 events.push(Event::Apc(std::mem::take(&mut self.apc)));
                             }
-                            // ST is consumed even if its final byte exceeded
-                            // the size limit. The following byte is ordinary.
                             self.state = State::Ground;
                         } else {
-                            // This was not ST. Reject the old packet without an
-                            // ACK, but preserve its bytes as ordinary terminal
-                            // input. Reprocess the ESC and current byte, so a
-                            // following CSI/OSC/new APC is not lost or corrupted.
                             let escape = self.apc.pop();
                             debug_assert_eq!(escape, Some(0x1b));
                             self.reject_into(&mut text);
@@ -243,7 +204,6 @@ mod tests {
         Event::Apc(bytes.to_vec())
     }
 
-    // Chunking can split Text events, never change their bytes or reorder an APC.
     fn normalize(events: impl IntoIterator<Item = Event>) -> Vec<Event> {
         let mut out = Vec::new();
         for event in events {
@@ -330,8 +290,6 @@ mod tests {
             for _ in 0..64 {
                 input.extend_from_slice(tokens[next() % tokens.len()]);
             }
-            // Resolve any retained prefix or incomplete APC, without inventing
-            // a special EOF behavior absent from the public streaming API.
             input.extend_from_slice(b"\x1b\\");
             let expected = normalize(Stream::default().feed(&input));
             let recovered: Vec<u8> = expected
@@ -477,8 +435,6 @@ mod tests {
     #[test]
     fn bel_and_utf8_payload_do_not_prematurely_end_graphics_apc() {
         let packet = "\x1b_Ga=q;é\x07日本語\x1b\\".as_bytes();
-        // The protocol layer may reject this payload. The framing layer must
-        // not treat BEL or a UTF-8 continuation byte as a graphics terminator.
         assert_all_splits(packet, vec![apc(packet)]);
     }
 

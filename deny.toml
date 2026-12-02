@@ -1,6 +1,3 @@
-# cargo-deny configuration: licenses + advisories.
-# Verify with: cargo deny check (installed via `cargo install cargo-deny`).
-
 [advisories]
 version = 2
 yanked = "warn"
@@ -8,7 +5,6 @@ ignore = []
 
 [licenses]
 version = 2
-# gwae is MIT; every dependency must be compatible.
 allow = [
     "MIT",
     "ISC",

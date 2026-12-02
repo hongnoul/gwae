@@ -1,34 +1,12 @@
-//! Chrome palette: the enforced retro default plus manual overrides.
-//!
-//! gwae paints its own chrome colors rather than inheriting the terminal
-//! scheme: true-black panels with high-contrast functional colors (white
-//! focus, gray skeleton frames). Any key can be
-//! overridden under `[theme]` in the config file (see `theme::ThemeConfig`);
-//! there are no presets and no picker.
-
 use gwae_term::CColor;
 
-/// Every color gwae paints as chrome.
-///
-/// Status tints are stored at full intensity and painted as-is on minimap
-/// tiles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Palette {
-    /// The empty (uncovered) background behind the panes.
     pub base: CColor,
-    /// Background of the HUD and centered minimap panels.
     pub surface: CColor,
-    /// Skeleton frames around unfocused boxes. Dim by design: the
-    /// focused ring is bold white, so unfocused chrome recedes to a
-    /// darker gray and the contrast delta reads at a glance.
     pub overlay: CColor,
-    /// The 1-cell accent frame around the focused box, and focus highlights.
     pub accent: CColor,
-    /// Text drawn in the HUD and minimap.
     pub text: CColor,
-    /// Secondary text in pickers (origins, help lines, empty states).
-    /// Brighter than the unfocused frame chrome so it stays readable
-    /// while frames recede.
     pub label: CColor,
 }
 
@@ -47,11 +25,6 @@ impl Default for Palette {
 }
 
 impl Palette {
-    /// The enforced default: true-black panels with high-contrast functional
-    /// colors (bold white focus ring, dim gray unfocused chrome, blue running,
-    /// amber idle, red failed). Every entry is an explicit RGB
-    /// value, so the chrome reads the same whatever the host terminal is
-    /// themed as.
     pub const RETRO: Palette = Palette {
         base: rgb(0x000000),
         surface: rgb(0x000000),
@@ -61,12 +34,6 @@ impl Palette {
         label: rgb(0x808080),
     };
 
-    /// The tint used for minimap tiles: the status color at 60% intensity, so
-    /// a grid of tiles reads as a dim wash and the focused/summary row at full
-    /// intensity stands out against it.
-    ///
-    /// Indexed and default colors have no components to scale, so they are
-    /// returned unchanged rather than approximated.
     pub fn muted(c: CColor) -> CColor {
         match c {
             CColor::Rgb(r, g, b) => CColor::Rgb(
@@ -87,12 +54,9 @@ mod tests {
     fn default_palette_is_retro() {
         let p = Palette::default();
         assert_eq!(p, Palette::RETRO);
-        // True-black panels, white text: the chrome is self-contained and
-        // never inherits the terminal scheme.
         assert_eq!(p.base, CColor::Rgb(0, 0, 0));
         assert_eq!(p.surface, CColor::Rgb(0, 0, 0));
         assert_eq!(p.text, CColor::Rgb(0xff, 0xff, 0xff));
-        // Functional colors are explicit RGB.
         for c in [p.overlay, p.accent, p.label] {
             assert!(matches!(c, CColor::Rgb(..)), "{c:?} is not an RGB color");
         }

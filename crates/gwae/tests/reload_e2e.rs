@@ -1,13 +1,3 @@
-//! End-to-end: editing the config file must reload a *running* session.
-//!
-//! This is the whole point of live reload. Restarting gwae would kill every
-//! pane, which is exactly what someone running long-lived agents cannot
-//! afford, so the acceptance check is that a config edit takes effect while
-//! the same process keeps running. Chrome itself is fixed to the terminal's
-//! own colors, so reload is about behavior keys, not colors.
-
-// Unix-only end to end: every session here drives a real PTY running
-// `sh` syntax (and asserts with unix tooling); Windows has neither.
 #![cfg(unix)]
 
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
@@ -16,7 +6,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::Duration;
 
-/// A running gwae under a PTY, with its config file writable underneath it.
 struct Session {
     dir: std::path::PathBuf,
     rx: Receiver<Vec<u8>>,
@@ -26,8 +15,6 @@ struct Session {
 
 impl Session {
     fn start(initial_config: &str) -> Session {
-        // Unique per case: these tests are threads of one process, so a
-        // shared directory would let cases clobber each other's config.
         static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
             "gwae-reload-e2e-{}-{}",
@@ -73,12 +60,10 @@ impl Session {
         }
     }
 
-    /// Rewrite the config file, as an editor's save would.
     fn write_config(&self, body: &str) {
         std::fs::write(self.dir.join("gwae/gwae.toml"), with_frames(body)).expect("rewrite config");
     }
 
-    /// Read output until it goes quiet, and return it.
     fn drain(&self, quiet_polls: usize) -> String {
         let mut out = Vec::new();
         let mut idle = 0;
@@ -106,16 +91,12 @@ impl Session {
     }
 }
 
-/// A case body, unchanged.
 fn with_frames(body: &str) -> String {
     body.to_string()
 }
 
 #[test]
 fn editing_the_config_reloads_the_running_session() {
-    // Save an appearance key, as a user editing their config would. The
-    // reload must take effect in the same process: the new accent reaches
-    // the wire without a restart.
     let s = Session::start("");
     let _ = s.drain(3);
     let pid_before = s.child.process_id();
@@ -134,8 +115,6 @@ fn editing_the_config_reloads_the_running_session() {
 
 #[test]
 fn retired_theme_keys_do_not_break_the_running_session() {
-    // A retired `theme = "..."` preset name parses as "no overrides": no
-    // parse error, and the session keeps reloading subsequent edits.
     let s = Session::start("");
     let _ = s.drain(3);
     s.write_config("theme = \"nord\"\n");
@@ -151,8 +130,6 @@ fn retired_theme_keys_do_not_break_the_running_session() {
 
 #[test]
 fn theme_overrides_reload_the_running_session() {
-    // A `[theme]` edit repaints the chrome live: the new accent reaches
-    // the wire.
     let s = Session::start("");
     let _ = s.drain(3);
     s.write_config("[theme]\naccent = \"#ff00ff\"\n");
@@ -166,9 +143,6 @@ fn theme_overrides_reload_the_running_session() {
 
 #[test]
 fn the_panes_survive_a_reload() {
-    // The entire reason for live reload: the child processes must keep
-    // running. If reload restarted anything, the pane's PID would change or
-    // the process would die.
     let s = Session::start("");
     let _ = s.drain(3);
     let pid_before = s.child.process_id();
@@ -187,9 +161,6 @@ fn the_panes_survive_a_reload() {
 
 #[test]
 fn a_broken_edit_keeps_the_running_session() {
-    // Editors save mid-keystroke, so gwae will inevitably read a
-    // half-written config. That must not blow away the running session:
-    // a later valid save still reloads.
     let s = Session::start("startup_panes = 1\n");
     let _ = s.drain(3);
 

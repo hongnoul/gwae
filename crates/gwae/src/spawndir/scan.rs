@@ -1,5 +1,3 @@
-//! Project discovery: marker-based directory scan with bounds.
-
 use super::path::{expand, PROJECT_MARKERS, SKIP_DIRS};
 use std::path::{Path, PathBuf};
 
@@ -7,31 +5,18 @@ pub fn is_project(dir: &Path) -> bool {
     PROJECT_MARKERS.iter().any(|m| dir.join(m).exists())
 }
 
-/// Whether the walk should descend into a directory of this name.
 fn descendable(name: &str) -> bool {
-    // Hidden directories are caches, VCS internals and app state; none of
-    // them is somewhere you would start an agent.
     !name.starts_with('.') && !SKIP_DIRS.iter().any(|s| s.eq_ignore_ascii_case(name))
 }
 
-/// Find project directories under `roots`, breadth-first.
-///
-/// Breadth-first rather than depth-first so that when the budget runs out,
-/// what survives is the shallow directories nearest the roots, which are the
-/// ones a person actually means. It also stops descending at a project: the
-/// submodules and vendored checkouts inside a repo are noise in a list whose
-/// job is to name the repo.
 pub fn scan(roots: &[PathBuf], max_depth: usize, budget: usize) -> Vec<PathBuf> {
     walk(roots, max_depth, budget, true)
 }
 
-/// Searchable directories, including unversioned scaffolds and repo children.
-/// Unlike project suggestions, these are only shown once the user types.
 pub(super) fn scan_directories(roots: &[PathBuf], max_depth: usize, budget: usize) -> Vec<PathBuf> {
     walk(roots, max_depth, budget, false)
 }
 
-/// Both discovery passes share depth/budget limits, exclusions and cycle checks.
 fn walk(roots: &[PathBuf], max_depth: usize, budget: usize, projects_only: bool) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = Vec::new();
     let mut queue: std::collections::VecDeque<(PathBuf, usize)> = roots
@@ -45,8 +30,6 @@ fn walk(roots: &[PathBuf], max_depth: usize, budget: usize, projects_only: bool)
         if scanned >= budget {
             break;
         }
-        // Symlinked and bind-mounted trees can otherwise be walked twice, or
-        // (worse) cycle forever.
         let key = dir.canonicalize().unwrap_or_else(|_| dir.clone());
         if !seen.insert(key) {
             continue;
@@ -66,11 +49,7 @@ fn walk(roots: &[PathBuf], max_depth: usize, budget: usize, projects_only: bool)
         };
         let mut kids: Vec<PathBuf> = entries
             .flatten()
-            .filter(|e| {
-                // `file_type` does not follow symlinks, so a link into a huge
-                // tree (or back up the tree) is skipped rather than walked.
-                e.file_type().map(|t| t.is_dir()).unwrap_or(false)
-            })
+            .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
             .map(|e| e.path())
             .filter(|p| {
                 p.file_name()
@@ -87,13 +66,6 @@ fn walk(roots: &[PathBuf], max_depth: usize, budget: usize, projects_only: bool)
     found
 }
 
-/// Directories `zoxide` says the user actually visits, most-used first.
-///
-/// This is the highest-signal source available and it needs no configuration:
-/// if someone has zoxide, their frecency database already knows the places
-/// they work, including the ones outside `$HOME` that no scan of the home
-/// directory would ever reach. Absent or broken zoxide is not an error, it
-/// just contributes nothing.
 pub fn zoxide_dirs(limit: usize) -> Vec<PathBuf> {
     let Ok(out) = std::process::Command::new("zoxide")
         .args(["query", "--list"])
@@ -113,16 +85,8 @@ pub fn zoxide_dirs(limit: usize) -> Vec<PathBuf> {
         .collect()
 }
 
-/// How many zoxide entries to take. Enough to cover the places anyone works
-/// in regularly, small enough that the picker stays a list rather than a
-/// history dump.
 pub(super) const ZOXIDE_LIMIT: usize = 40;
 
-/// The roots a scan starts from: whatever the user configured, else `$HOME`.
-///
-/// `$HOME` is the right default precisely because it makes no assumption
-/// about layout: the marker scan finds projects wherever this particular
-/// person happens to keep them.
 pub fn search_roots(configured: &[String]) -> Vec<PathBuf> {
     if !configured.is_empty() {
         return configured.iter().map(|r| expand(r)).collect();
@@ -138,7 +102,6 @@ mod tests {
     use super::super::picker::{candidates, filter};
     use super::*;
 
-    /// A throwaway tree, so scan tests never touch the real machine.
     fn tree(name: &str, dirs: &[&str]) -> PathBuf {
         let root = std::env::temp_dir().join(format!("gwae-scan-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -150,8 +113,6 @@ mod tests {
 
     #[test]
     fn projects_are_found_by_marker_not_by_directory_name() {
-        // The whole point of the redesign: none of these parents is named
-        // anything gwae could have guessed.
         let root = tree(
             "markers",
             &[
@@ -180,13 +141,7 @@ mod tests {
     fn the_scan_stops_at_a_project_and_skips_dependency_trees() {
         let root = tree(
             "nested",
-            &[
-                "app/.git",
-                // A vendored checkout inside a repo: real, and pure noise in
-                // a list whose job is to name the repo.
-                "app/node_modules/dep/.git",
-                "app/sub/.git",
-            ],
+            &["app/.git", "app/node_modules/dep/.git", "app/sub/.git"],
         );
         let got = scan(std::slice::from_ref(&root), 4, 1000);
         assert_eq!(got.len(), 1, "only the outer repo: {got:?}");
@@ -198,7 +153,6 @@ mod tests {
     fn reopening_finds_unversioned_scaffolds_under_the_current_spawn_directory() {
         let root = tree("scaffold", &["workspace/.git", "search-elsewhere"]);
         let current = root.join("workspace");
-        // The spawn directory need not be inside the configured search roots.
         let roots = vec![root.join("search-elsewhere").to_string_lossy().into_owned()];
         let before = candidates(Some(&current), "", &[], &roots);
         assert!(filter(&before, "fresh-scaffold").is_empty());
@@ -229,15 +183,11 @@ mod tests {
                 "plain-scaffold",
             ],
         );
-        // Candidate discovery also includes cwd/recent directories, which may
-        // contain another concurrently running test's temporary tree.
         let canonical_root = root.canonicalize().unwrap();
         let all: Vec<_> = candidates(None, "", &[], &[root.to_string_lossy().into_owned()])
             .into_iter()
             .filter(|candidate| candidate.path.starts_with(&canonical_root))
             .map(|mut candidate| {
-                // Random macOS temp prefixes can themselves fuzzy-match the
-                // query. Test discovery using stable fixture-relative labels.
                 candidate.label = candidate
                     .path
                     .strip_prefix(&canonical_root)
@@ -257,8 +207,6 @@ mod tests {
     #[test]
     fn depth_and_budget_bound_the_walk() {
         let root = tree("deep", &["a/b/c/d/e/deep-one/.git", "top/.git"]);
-        // Too deep to reach at depth 2, so it is simply not offered; the
-        // shallow one still is.
         let shallow = scan(std::slice::from_ref(&root), 2, 1000);
         let names: Vec<String> = shallow
             .iter()
@@ -266,7 +214,6 @@ mod tests {
             .collect();
         assert!(names.contains(&"top".to_string()), "{names:?}");
         assert!(!names.contains(&"deep-one".to_string()), "{names:?}");
-        // A budget of zero yields nothing and, crucially, returns.
         assert!(scan(std::slice::from_ref(&root), 9, 0).is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -306,15 +253,11 @@ mod tests {
         assert!(!descendable(".cache"));
         assert!(!descendable("node_modules"));
         assert!(!descendable("Library"));
-        // Case-insensitively, because macOS filesystems are.
         assert!(!descendable("library"));
     }
 
     #[test]
     fn scanning_a_real_home_is_fast_enough_for_a_keypress() {
-        // `⌥+d` scans on open, so the walk has to be imperceptible or the
-        // picker feels broken. This runs against the actual machine, which
-        // is the only place the bound is meaningful.
         let t = std::time::Instant::now();
         let found = candidates(inherited().as_deref(), "", &[], &[]);
         let dt = t.elapsed();
@@ -329,7 +272,6 @@ mod tests {
         );
     }
 
-    // Asserts unix facts (`sh` on PATH, `$HOME`, unix paths/quoting).
     #[cfg(unix)]
     #[test]
     fn search_roots_default_to_home_and_are_overridable() {

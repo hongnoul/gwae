@@ -1,9 +1,3 @@
-//! gwae entry point.
-//!
-//! Milestone M0 goal is a single process owning PTYs and composing one 2D cell
-//! buffer. This scaffold wires the CLI, config, and a `Layout` smoke demo; the
-//! renderer/PTY loop lands in the M0 spike.
-
 mod agent;
 mod binds;
 mod cli;
@@ -44,15 +38,6 @@ fn main() {
     }
 }
 
-/// Route logs where they cannot corrupt the screen.
-///
-/// When stderr is a TTY it is the same terminal the TUI paints, and any log
-/// line races the frame writer: a `tracing::info!` emitted mid-frame lands between
-/// synchronized-update batches and leaves fragments like a stray `p` plus a
-/// newline on screen. So on a TTY the log goes to
-/// `$XDG_STATE_HOME/gwae/gwae.log` (truncated per run) instead. A piped
-/// stderr (CI, `gwae 2>err.log`) keeps plain stderr, and `GWAE_LOG`
-/// controls the filter either way.
 fn init_tracing() {
     use std::io::IsTerminal;
     let filter = || {
@@ -73,8 +58,6 @@ fn init_tracing() {
                 return;
             }
         }
-        // No state dir and no file: swallowing logs beats corrupting the
-        // screen the user is looking at.
         tracing_subscriber::fmt()
             .with_env_filter(filter())
             .with_writer(std::io::sink)
@@ -86,9 +69,6 @@ fn init_tracing() {
 
 fn run(cli: Cli, cfg: Config) -> Result<(), i32> {
     let dir = cli.dir.clone();
-    // `--new` discards the saved session before the TUI looks for it, so a
-    // fresh start is a launch flag rather than a keybind: discarding is rare
-    // and deliberate, and a chord could fat-finger a whole session away.
     if cli.new {
         if let Some(path) = session::default_path() {
             session::discard(&path);
@@ -96,16 +76,12 @@ fn run(cli: Cli, cfg: Config) -> Result<(), i32> {
     }
     match cli.command.unwrap_or(Command::Run { command: None }) {
         Command::Run { command } => {
-            // First run configures in the native terminal, before the TUI
-            // opens: full width for the picker, no cramped pane.
             let path = Config::default_path();
             let cfg = setup::first_run::ensure(&path, false);
             tui::run_tui(command, cfg, dir)
         }
         Command::Agent => agent::run(&Config::default_path()),
         Command::Init { print, .. } => {
-            // Native first-run flow in this terminal (full width), not a
-            // pane inside the TUI. `--print` keeps the old audit output.
             if print {
                 let path = Config::default_path();
                 let ctx = setup::Ctx {
@@ -156,8 +132,6 @@ fn run(cli: Cli, cfg: Config) -> Result<(), i32> {
             println!("gwae doctor:");
             let path = Config::default_path();
             println!("  config: {}", path.display());
-            // Every line below is produced by its owning setup stage, so
-            // doctor can never disagree with the flow that acts on it.
             let ctx = setup::Ctx {
                 cfg: &cfg,
                 cfg_path: &path,

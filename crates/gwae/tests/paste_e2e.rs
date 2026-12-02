@@ -1,16 +1,3 @@
-//! End-to-end: native Cmd+V is gwae's single paste action.
-//!
-//! The real executable runs under a host PTY with an isolated HOME/config and
-//! a stub `pbpaste` reading exact fixture bytes. Readiness and completion are
-//! observable terminal/file states, never a quiet interval in the output stream.
-//! Fish execution is checked with a file sentinel, not repaint-sensitive counts.
-//! Drag selection must copy the highlighted text on release, then native paste
-//! must deliver those exact bytes. Clipboard helpers are isolated from the user's OS.
-//!
-//! macOS-only because the clipboard helper table differs on other platforms.
-
-// Unix-only end to end: every session here drives a real PTY running
-// `sh` syntax (and asserts with unix tooling); Windows has neither.
 #![cfg(unix)]
 #![cfg(target_os = "macos")]
 
@@ -31,17 +18,11 @@ const ESC_V: &[u8] = b"\x1bv";
 const OPT_Q: &[u8] = b"\x1bQ";
 const FISH_BARRIER: &[u8] = b"\x07";
 
-// Noncanonical input makes every pasted byte reach tee immediately. Retaining
-// ICRNL/ONLCR lets the terminal show newlines normally, without duplicate echo.
-// tee never enables bracketed paste, and captures any unwanted escape markers.
 const PLAIN_HELPER: &str = "#!/bin/sh\n\
     stty -echo -icanon min 1 time 0\n\
     printf 'PLAIN_READY\\r\\n'\n\
     exec /usr/bin/tee received-paste\n";
 
-// This binding is an input-processing barrier. Once its sentinel advances,
-// fish has processed everything preceding Ctrl+G, including the paste's closing
-// bracket. It does not execute or alter the command buffer.
 const FISH_INIT: &str = "set -g fish_greeting\n\
     set -g fish_autosuggestion_enabled 0\n\
     function fish_prompt\n    printf 'FISH_READY> '\nend\n\
@@ -55,8 +36,6 @@ const ZSH_INIT: &str = "PROMPT='ZSH_READY> '\nRPROMPT=''\nPROMPT_EOL_MARK=''\n\
     paste_barrier() { print -rn -- \"$BUFFER\" > paste-buffer; print -rn -- x >> paste-barrier; }\n\
     zle -N paste_barrier\nbindkey '^G' paste_barrier\n";
 
-// Apple's bash 3.2 does not implement bracketed paste. Pin that limitation
-// rather than allowing successful zsh/fish tests to imply universal safety.
 const BASH_INIT: &str = "PS1='BASH_READY> '\nHISTFILE=/dev/null\n\
     paste_probe() { printf 'EXECUTED\\n' >> paste-executions; }\n\
     bind -x '\"\\C-g\":printf x >> paste-barrier'\n";
@@ -139,8 +118,6 @@ impl Session {
         std::fs::write(dir.join(".zshrc"), ZSH_INIT).expect("write isolated zsh init");
         std::fs::write(dir.join("bash-init.bash"), BASH_INIT).expect("write isolated bash init");
 
-        // Read a data file rather than interpolating clipboard text into shell
-        // syntax. Quotes, actual newlines, and literal backslashes stay exact.
         let bin = dir.join("bin");
         std::fs::create_dir_all(&bin).expect("temp bin dir");
         std::fs::write(
@@ -151,7 +128,6 @@ impl Session {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(bin.join("pbpaste"), std::fs::Permissions::from_mode(0o755))
             .expect("chmod stub pbpaste");
-        // Marked agent panes exercise native routing without contacting a provider.
         std::fs::write(
             bin.join("jcode"),
             "#!/bin/sh\nexec /bin/sh \"$HOME/bracket-helper.sh\"\n",
@@ -159,8 +135,6 @@ impl Session {
         .expect("write fake agent");
         std::fs::set_permissions(bin.join("jcode"), std::fs::Permissions::from_mode(0o755))
             .expect("chmod fake agent");
-        // A regression must never overwrite the user's real clipboard. Record
-        // every native copy and redirect it to the isolated clipboard.
         std::fs::write(
             bin.join("pbcopy"),
             "#!/bin/sh\nprintf x >> \"$GWAE_TEST_CLIPBOARD.calls\"\nexec /bin/cat > \"$GWAE_TEST_CLIPBOARD\"\n",
@@ -180,8 +154,6 @@ impl Session {
         let binary =
             std::env::var_os("GWAE_E2E_BIN").unwrap_or_else(|| env!("CARGO_BIN_EXE_gwae").into());
         let mut cmd = CommandBuilder::new(binary);
-        // No user shell/editor/history, debug logging, reload handover, terminal
-        // identity, or clipboard overrides may leak into this test.
         cmd.env_clear();
         cmd.cwd(&dir);
         cmd.env("HOME", &dir);
@@ -238,8 +210,6 @@ impl Session {
         self.writer.flush().expect("flush");
     }
 
-    // Emulate the host terminal's Cmd+V, not the local clipboard shortcut.
-    // A real host only emits delimiters when gwae requests DECSET 2004.
     fn native_paste(&mut self, text: &str) {
         let text = text.replace("\r\n", "\r").replace('\n', "\r");
         if self.screen.wants_bracketed_paste() {
@@ -250,7 +220,6 @@ impl Session {
     }
 
     fn native_clipboard_paste(&mut self) {
-        // The host reads its clipboard, not gwae or a remote child process.
         let text = String::from_utf8(self.file("clipboard")).expect("fixture text");
         self.native_paste(&text);
     }
@@ -264,7 +233,6 @@ impl Session {
     }
 
     fn report_executions(&self, shell: &str, phase: &str) {
-        // Count only the dedicated file sentinel, never text in shell redraws.
         let bytes = self.file("paste-executions");
         let count = bytes.chunks_exact(b"EXECUTED\n".len()).count();
         eprintln!(
@@ -340,9 +308,6 @@ fn drag_copies_on_release_then_native_paste_delivers_selected_text() {
     };
     let mouse = |button, dx, end| format!("\x1b[<{button};{};{}{end}", x + dx + 1, y + 1);
 
-    // Real SGR mouse input traverses crossterm, hit-testing, selection state,
-    // painting, and the host terminal parser. Release deliberately extends the
-    // range so a stale drag frame cannot satisfy the release assertion.
     s.send(mouse(0, 1, 'M').as_bytes());
     s.send(mouse(32, 4, 'M').as_bytes());
     s.wait_for("forward drag highlights only cells 1 through 4", |s| {
@@ -383,9 +348,7 @@ fn drag_copies_on_release_then_native_paste_delivers_selected_text() {
     );
     eprintln!("observed plain click preserves clipboard, backward release copied PLAIN_R");
 
-    // A duplicate release without a live drag must not recopy a stale range.
     s.send(mouse(0, 8, 'm').as_bytes());
-    // The received paste is an input-processing barrier after the releases.
     s.native_clipboard_paste();
     s.wait_for(
         "paste after selection delivers exactly the selected text",
@@ -464,9 +427,9 @@ fn child_owns_plain_drag_but_shift_drag_copies_even_if_shift_is_released_first()
     assert_eq!(s.file("clipboard"), b"old");
     assert!(!s.dir.join("clipboard.calls").exists());
 
-    s.mouse(4, x, y, false); // Shift+press gives this drag to gwae.
+    s.mouse(4, x, y, false);
     s.mouse(36, x + 4, y, false);
-    s.mouse(0, x + 6, y, true); // Shift released before mouse-up.
+    s.mouse(0, x + 6, y, true);
     s.wait_for("gwae completes and copies its captured Shift drag", |s| {
         s.file("clipboard") == b"MOUSE_R"
     });
@@ -489,7 +452,7 @@ fn failed_or_stalled_native_copy_falls_back_without_claiming_confirmed_success()
         s.mouse(0, x, y, false);
         s.mouse(32, x + 4, y, false);
         s.mouse(0, x + 4, y, true);
-        let sequence = b"\x1b]52;c;UExBSU4=\x07"; // PLAIN
+        let sequence = b"\x1b]52;c;UExBSU4=\x07";
         s.wait_for("failed helper emits exact OSC 52 fallback", |s| {
             s.raw.windows(sequence.len()).any(|w| w == sequence)
         });
@@ -559,7 +522,6 @@ fn native_paste_mode_is_enabled_and_restored_on_exit() {
 
 #[test]
 fn native_paste_preserves_blank_lines_and_unicode_in_plain_panes() {
-    // Delimiters must not leak into a program that did not enable them.
     let mut s = Session::start("not the host clipboard");
     s.native_paste("one\n\n日本語 é\r\n끝\n\n");
     s.send(b"PASTE_DONE");
@@ -579,8 +541,6 @@ fn native_paste_reframes_a_large_block_for_a_bracket_aware_child() {
         "/bin/sh bracket-helper.sh",
         "BRACKET_READY",
     );
-    // Larger than a PTY write chunk, with blank lines and literal Option-key
-    // glyphs. Pasted √ must be text, never dispatched as gwae's paste shortcut.
     let text = format!("{}\n\n日本語 é √\r\n끝\n\n", "long row\n".repeat(600));
     s.native_paste(&text);
     s.send(b"PASTE_DONE");
@@ -597,7 +557,6 @@ fn native_paste_reframes_a_large_block_for_a_bracket_aware_child() {
 #[test]
 fn native_paste_lf_input_preserves_consecutive_blank_lines() {
     let mut s = Session::start_with("", "/bin/sh bracket-helper.sh", "BRACKET_READY");
-    // Some hosts retain LF rather than converting it to CR. Exercise both.
     s.send(b"\x1b[200~one\n\ntwo\r\n\n\x1b[201~PASTE_DONE");
     s.wait_for("LF native paste", |s| {
         s.file("received-paste").ends_with(b"PASTE_DONE")
@@ -674,8 +633,6 @@ fn native_paste_delivers_into_a_plain_pane() {
 
 #[test]
 fn native_multiline_paste_delivers_every_line() {
-    // Actual newline, not the old literal backslash-n fixture. tee's exact
-    // captured bytes also reject unwanted bracket markers or dropped lines.
     let mut s = Session::start("one\n\ntwo");
     s.native_clipboard_paste();
     s.wait_for("both clipboard lines delivered", |s| {
@@ -785,8 +742,6 @@ fn fish_paste_waits_for_enter() {
     let pane_cmd = format!(
         "{fish} --no-config --private --interactive --init-command 'source fish-init.fish'"
     );
-    // A trailing newline would execute this if pasted without brackets. The
-    // sentinel proves actual execution, independently of shell/TUI repaints.
     let command = "paste_probe\n\npaste_probe";
     let mut s = Session::start_with(&format!("{command}\n"), &pane_cmd, "FISH_READY> ");
     s.native_paste(&format!("{command}\n"));

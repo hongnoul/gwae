@@ -1,9 +1,3 @@
-//! Bounded, pane-local subset of the Kitty graphics protocol.
-//!
-//! This module does no I/O and never opens a client-supplied path. Only direct
-//! RGB/RGBA pixels are accepted. A successful acknowledgement means the entire
-//! payload and placement have been validated and committed, not merely seen.
-
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -18,10 +12,8 @@ const MAX_DIMENSION: u32 = 16384;
 pub struct Source {
     pub width: u32,
     pub height: u32,
-    /// 24 for RGB, 32 for RGBA, in sRGB byte order.
     pub format: u8,
     pub pixels: Arc<Vec<u8>>,
-    /// Changes on every successful replacement, but not clear/re-display.
     pub revision: u64,
     number: Option<u32>,
 }
@@ -32,12 +24,10 @@ pub struct Placement {
     pub placement_id: u32,
     pub row: u16,
     pub col: u16,
-    /// Source crop, in pixels (already intersected with the source).
     pub x: u32,
     pub y: u32,
     pub width: u32,
     pub height: u32,
-    /// Destination rectangle, in pixels, excluding the within-cell offset.
     pub pixel_width: u32,
     pub pixel_height: u32,
     pub offset_x: u32,
@@ -48,16 +38,9 @@ pub struct Placement {
 #[derive(Debug, Default)]
 pub struct Outcome {
     pub replies: Vec<u8>,
-    /// Only successful source replacement, never a query or placement update.
-    /// The caller invalidates this child ID in its other graphics mode.
     pub committed_image: Option<u32>,
-    /// The caller must route this untouched command through its bounded,
-    /// ID-remapped legacy Unicode-placeholder path. Includes continuations.
     pub legacy: bool,
-    /// An unsupported feature/action was rejected (not a successful probe).
     pub unsupported: bool,
-    /// Requested final cursor position, row then column. C=1 yields None.
-    /// The caller applies its normal screen/scroll-area cursor clamping.
     pub cursor: Option<(u16, u16)>,
 }
 
@@ -152,8 +135,6 @@ impl Control {
             unsupported: error == Some(Error::Unsupported),
             ..Outcome::default()
         };
-        // Kitty only acknowledges identified operations. In particular, tdf's
-        // d=a/d=R calls do not read responses, so do not inject an unsolicited OK.
         if quiet == 2 || (quiet == 1 && error.is_none()) || (!self.has(b'i') && !self.has(b'I')) {
             return outcome;
         }
@@ -175,8 +156,6 @@ impl Control {
     }
 }
 
-/// Preserve valid identity/verbosity fields even when another field is bad,
-/// so a malformed identified request gets an error instead of timing out.
 fn parse(apc: &[u8]) -> (Control, &[u8], Option<Error>) {
     let mut control = Control::default();
     let Some(body) = apc
@@ -262,9 +241,6 @@ impl Transfer {
             expected: expected.as_ref().copied().unwrap_or(0),
             error: error.or(expected.err()),
         };
-        // Reserve exactly once so Vec's geometric growth cannot retain up to
-        // twice the advertised per-image byte budget. Pending storage is at
-        // most one image in addition to the retained-source quota.
         if transfer.error.is_none() && transfer.data.try_reserve_exact(transfer.expected).is_err() {
             transfer.error = Some(Error::Quota);
         }
@@ -293,8 +269,6 @@ impl Transfer {
     }
 }
 
-/// Strict RFC 4648 base64, with no whitespace, alternate alphabets or padding
-/// in a non-final chunk. Chunks are independently 4-byte aligned by protocol.
 fn decode(encoded: &[u8], final_chunk: bool) -> Result<Vec<u8>> {
     fn digit(byte: u8) -> Result<u8> {
         match byte {
@@ -390,9 +364,6 @@ impl Graphics {
     pub fn source(&self, id: u32) -> Option<&Source> {
         self.sources.get(&id)
     }
-    /// Bumped on every successful source commit, replacement, or clear.
-    /// `Host` and pane routers use this as a content-change token so idle
-    /// panes skip re-preparation without rewalking sources.
     pub fn generation(&self) -> u64 {
         self.generation
     }
@@ -410,14 +381,10 @@ impl Graphics {
         self.generation = self.generation.wrapping_add(1);
     }
 
-    /// Accept one complete APC including ESC_G and ST. The caller supplies the
-    /// cursor at this command, particularly at the final transfer chunk.
     pub fn command(&mut self, apc: &[u8], cursor: (u16, u16), cell_px: (u16, u16)) -> Outcome {
         let (control, payload, error) = parse(apc);
         let legacy_start =
             control.number(b'U', 0) == Ok(1) && matches!(control.action(), Ok(b't' | b'T' | b'p'));
-        // The compatibility path has no response channel. Never silently
-        // accept a request whose client might be waiting for a reply.
         if error.is_none() && legacy_start && control.number(b'q', 0) != Ok(2) {
             self.abort_transfer();
             return control.reply(None, Some(Error::Unsupported));
@@ -462,8 +429,6 @@ impl Graphics {
             Ok(action) => action,
             Err(error) => return control.reply(None, Some(error)),
         };
-        // A delete explicitly aborts an unfinished image. Other interleaved
-        // metadata is invalid, not silently spliced into the pending payload.
         if self.pending.take().is_some() && action != b'd' {
             return control.reply(None, Some(Error::Invalid));
         }
@@ -526,10 +491,6 @@ impl Graphics {
         Err(Error::Quota)
     }
 
-    /// Drop the oldest sources that have no placements, making room for a new
-    /// image of `needed` bytes (beyond what the replaced id already holds).
-    /// Never touches the incoming `id` itself or any source that still has a
-    /// placement. Stops as soon as both the byte and count budgets fit.
     fn evict_unplaced(&mut self, id: u32, needed: usize) {
         let mut oldest: Vec<(u64, u32, usize)> = self
             .sources
@@ -550,8 +511,6 @@ impl Graphics {
                 self.bump();
             }
         }
-        // Recompute defensively: removals above are the only mutation path,
-        // so this is a no-op unless a future edit breaks the accounting.
         debug_assert_eq!(
             self.total_bytes,
             self.sources.values().map(|s| s.pixels.len()).sum::<usize>()
@@ -601,13 +560,6 @@ impl Graphics {
                 return Ok((id, None));
             }
             let previous_bytes = self.sources.get(&id).map_or(0, |s| s.pixels.len());
-            // The Kitty spec says a terminal running out of quota space must
-            // preferentially delete existing images without placements (soft
-            // deletes such as lowercase `d=a` clear placements but keep data
-            // for re-display, so viewers that allocate a fresh id per page
-            // accumulate exactly such images). Evict the oldest unplaced
-            // sources until the new image fits; only fail when even that is
-            // not enough or every stored image is still placed.
             if self.total_bytes - previous_bytes + transfer.data.len() > self.total_limit
                 || (!self.sources.contains_key(&id) && self.sources.len() >= self.image_count_limit)
             {
@@ -618,7 +570,6 @@ impl Graphics {
             {
                 return Err(Error::Quota);
             }
-            // Replacement deletes the previous image's placements atomically.
             let kept = self.placements.iter().filter(|p| p.image_id != id).count();
             if display.is_some() && kept >= self.placement_limit {
                 return Err(Error::Quota);
@@ -780,8 +731,6 @@ fn placement(
         Some(value) => value.parse::<i32>().map_err(|_| Error::Invalid)?,
         None => 0,
     };
-    // Unicode-placeholder tiles cannot reproduce images behind arbitrary
-    // terminal glyphs. Do not acknowledge unsupported text/image stacking.
     if z_index != 0 {
         return Err(Error::Unsupported);
     }
@@ -1011,10 +960,6 @@ mod tests {
         transmit(&mut g, 1);
         transmit(&mut g, 2);
         let old = g.source(1).unwrap().pixels.clone();
-        // Both stored images are unplaced (`a=t` stores without displaying),
-        // so per the Kitty spec the oldest is preferentially evicted to admit
-        // the new image instead of failing: this is the tdf page-turn shape
-        // (fresh id per page, placements cleared by lowercase `d=a`).
         ok(command(&mut g, "a=t,i=3,f=24,s=1,v=1", "AAAA"), 3);
         assert!(
             g.source(1).is_none(),
@@ -1023,15 +968,11 @@ mod tests {
         assert!(g.source(2).is_some());
         assert!(g.source(3).is_some());
         assert_eq!(g.total_bytes, 6);
-        // A larger replacement of a stored image evicts the other unplaced
-        // image to fit, rather than failing: the replaced image commits.
         let revision3 = g.source(3).unwrap().revision;
         ok(command(&mut g, "a=t,i=3,f=24,s=2,v=1", "AAAAAAAA"), 3);
         assert!(g.source(2).is_none(), "unplaced image evicted for growth");
         assert_ne!(g.source(3).unwrap().revision, revision3);
         assert_eq!(g.total_bytes, 6);
-        // An oversized single image still fails atomically: the old pixels
-        // and revision survive, and the byte total is unchanged.
         let revision3 = g.source(3).unwrap().revision;
         let old3 = g.source(3).unwrap().pixels.clone();
         error(
@@ -1042,13 +983,10 @@ mod tests {
         assert_eq!(g.source(3).unwrap().revision, revision3);
         assert!(Arc::ptr_eq(&g.source(3).unwrap().pixels, &old3));
         assert_eq!(g.total_bytes, 6);
-        // An explicit uppercase delete frees its image without eviction help.
         command(&mut g, "a=d,d=I,i=3", "");
         assert!(g.source(3).is_none());
         ok(command(&mut g, "a=t,i=4,f=24,s=1,v=1", "AAAA"), 4);
         assert_eq!(&**old, &[0, 0, 0]);
-        // A hard count limit still bites when every stored image is placed:
-        // nothing is evictable, so the new image is rejected.
         let mut count_limited = Graphics {
             image_count_limit: 1,
             ..Graphics::default()
@@ -1060,7 +998,6 @@ mod tests {
             2,
             "ENOSPC",
         );
-        // ...but with the stored image unplaced, it is evicted to admit id 2.
         command(&mut count_limited, "a=d,d=i,i=1", "");
         ok(
             command(&mut count_limited, "a=t,i=2,f=24,s=1,v=1", "AAAA"),
@@ -1071,13 +1008,6 @@ mod tests {
 
     #[test]
     fn fresh_id_per_page_with_soft_deletes_never_wedges_the_quota() {
-        // tdf 0.5.0's actual page-turn shape, captured live: a fresh image id
-        // per page (`a=T,i=N`) preceded by a lowercase delete-all (`a=d,d=a`)
-        // that clears placements but keeps image data for re-display. Without
-        // quota-pressure eviction of unplaced images, the 64-image limit wedged
-        // every page past ~63 turns: ENOSPC on every transmit, no placements,
-        // and a pitch-black viewer. Every page must commit and the stored
-        // source count must stay bounded instead.
         let mut g = Graphics::default();
         let pages = (MAX_IMAGES + 10) as u32;
         for id in 2..2 + pages {
@@ -1092,34 +1022,24 @@ mod tests {
                 g.sources.len()
             );
         }
-        // The oldest unplaced pages were evicted along the way: only a recent
-        // window survives, and the newest page is among them.
         assert!(g.source(2).is_none(), "oldest pages must have been evicted");
         assert!(g.source(2 + pages - 1).is_some());
     }
 
     #[test]
     fn byte_budget_pressure_evicts_unplaced_images_but_never_placed_ones() {
-        // The same spec rule applied to the byte budget: a new image that
-        // does not fit evicts the oldest unplaced sources first. Placed
-        // images are never touched, so pressure against a fully placed store
-        // still fails instead of tearing down the visible screen.
         let mut g = Graphics {
             image_limit: 3,
             total_limit: 6,
             ..Graphics::default()
         };
-        // Two 1x1 RGB images fill the 6-byte budget; neither is displayed.
         transmit(&mut g, 1);
         transmit(&mut g, 2);
-        // A third image only fits by evicting the oldest unplaced one.
         transmit(&mut g, 3);
         assert!(g.source(1).is_none());
         assert!(g.source(2).is_some());
         assert!(g.source(3).is_some());
         assert_eq!(g.total_bytes, 6);
-        // Now place everything that remains: further pressure must fail,
-        // because eviction must not remove visible images.
         ok(command(&mut g, "a=p,i=2,C=1", ""), 2);
         ok(command(&mut g, "a=p,i=3,C=1", ""), 3);
         error(command(&mut g, "a=t,i=4,f=24,s=1,v=1", "AAAA"), 4, "ENOSPC");
@@ -1131,11 +1051,6 @@ mod tests {
     #[test]
     fn eviction_in_one_pane_never_disturbs_another_pane() {
         use crate::graphics_host::Host;
-        // One Graphics store per pane: pressure in the busy pane (fresh id
-        // per page + soft deletes, the tdf shape) must not disturb the still
-        // pane's sources, placements, or prepared host tiles. Host textures
-        // are keyed per pane and epochs refreshed every frame, so finish()
-        // never collects the still pane's live texture.
         let mut busy = Graphics::default();
         let mut still = Graphics::default();
         ok(
@@ -1161,8 +1076,6 @@ mod tests {
             host.begin();
             let tiles = host.prepare_cached(1, Some(id as u64), &busy, (0, 0, 140, 50), (10, 20));
             assert_eq!(tiles.len(), 1);
-            // The still pane re-prepares from cache with the same token: its
-            // tile still points at the same live host texture.
             let again = host.prepare_cached(2, Some(1), &still, (0, 0, 140, 50), (10, 20));
             assert_eq!(again, calm);
             host.finish();
@@ -1356,7 +1269,6 @@ mod tests {
         assert!(g.sources.is_empty());
         assert!(g.placements().is_empty());
         assert!(command(&mut g, "a=T,U=1,i=5,f=100,m=1,q=2", "AAAA").legacy);
-        // Quiet compatibility is chosen at the start, not switched by later chunks.
         for controls in ["m=1,q=0", "m=0,q=1"] {
             let out = command(&mut g, controls, "AAAA");
             assert!(out.legacy);

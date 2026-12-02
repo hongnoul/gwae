@@ -1,10 +1,3 @@
-//! TOML configuration (ADR-008).
-//!
-//! Loaded from `$XDG_CONFIG_HOME/gwae/gwae.toml` (or
-//! `$HOME/.config/gwae/gwae.toml`). The schema is intentionally small in
-//! M0 and grows with the layout. `docs/CONFIG.md` is generated from the doc
-//! comments here.
-
 #[cfg(test)]
 use crate::keys;
 use crate::theme::{Palette, ThemeConfig};
@@ -18,10 +11,6 @@ fn default_input_poll_ms() -> u64 {
     1
 }
 
-/// The user's home directory, portably.
-///
-/// `HOME` on unix; on Windows `HOME` is usually unset and `USERPROFILE` is
-/// the real answer. One helper so no call site encodes the difference.
 pub fn home_dir() -> Option<PathBuf> {
     if let Some(h) = std::env::var_os("HOME").filter(|s| !s.is_empty()) {
         return Some(PathBuf::from(h));
@@ -41,11 +30,6 @@ fn default_spawn_in_focused_cwd() -> bool {
     true
 }
 
-/// One entry of the `[[startup_pane]]` list: a launch-time column.
-///
-/// `width` takes anything `default_column_width` takes (a preset name, a
-/// fraction like `"1/2"`, or fixed cells). `command` is the program for the
-/// pane; empty opens a shell.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct StartupPane {
@@ -53,107 +37,34 @@ pub struct StartupPane {
     pub command: String,
 }
 
-/// Image panes: `auto` promotes a pane to an image viewer once sustained
-/// native image commits prove it is one (e.g. tdf); `off` never promotes,
-/// keeping the classic text-grid path with inline tiles for minimalists.
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum ImagePane {
-    /// Promote image-heavy panes automatically (default).
     #[default]
     Auto,
-    /// Never promote; panes stay text grids with inline image tiles.
     Off,
 }
 
-/// The resolved view of the config file, with defaults filled in.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    /// Default width of a newly created column (default: Half).
     pub default_column_width: Width,
-    /// What `⌥+;` types into its new shell pane, verbatim, followed by Enter.
-    /// Empty (the default) types `gwae agent` instead, which asks for this
-    /// value once and saves it here. The retired `default_agent` key is
-    /// ignored.
     pub agent: String,
-    /// The directory new panes (agent and shell) start in. Empty (the
-    /// default) inherits gwae's own working directory, which is whatever
-    /// your terminal opened at. `~` and `$VAR` expand, so
-    /// `agent_dir = "~/git"` works as written. A path that does not exist is
-    /// ignored with a warning rather than breaking pane spawn.
     pub agent_dir: String,
-    /// Spawn new panes from the focused pane's working directory instead
-    /// of `agent_dir`. On by default: `cd`-ing a pane anywhere and pressing
-    /// `⌥+;` puts the new harness in that directory, which makes a "work on
-    /// several repos in one strip" session one-keystroke per repo. Falls
-    /// back to the ordinary resolution (`agent_dir`, `--dir`, the `⌥+d`
-    /// pick) whenever the focused pane's cwd cannot be read, so a fresh
-    /// strip or a dead pid changes nothing. A fresh `⌥+d` pick also wins
-    /// until focus moves to another pane, so picking a directory and then
-    /// spawning from the same pane lands in the pick. The same rule applies
-    /// to the `⌥+⇧+;` picker spawns, `⌥+b` splits and `⌥+Enter` columns.
-    /// Set `false` to always use the spawn dir.
     #[serde(default = "default_spawn_in_focused_cwd")]
     pub spawn_in_focused_cwd: bool,
-    /// Number of equal-width panes on screen at first launch. Default: 1 (a
-    /// single quarter-width pane; the skeleton's placeholder boxes show the
-    /// rest of the container).
     pub startup_panes: usize,
-    /// Explicit launch panes, each a single-pane column in order:
-    ///
-    /// ```toml
-    /// [[startup_pane]]
-    /// width = "quarter"   # the coding harness (empty command = agent pane)
-    ///
-    /// [[startup_pane]]
-    /// width = "half"
-    /// command = "yazi ~"
-    /// ```
-    ///
-    /// When present this beats `startup_panes` (count and widths both come
-    /// from here). A pane with an empty `command` opens a shell. `gwae run <cmd>` and session resurrection still win for the
-    /// panes they claim, since both are more specific than a standing
-    /// preference.
     #[serde(rename = "startup_pane", default)]
     pub startup_pane: Vec<StartupPane>,
-    /// Command the first pane runs at launch instead of a shell. Empty (the
-    /// default) opens a shell. An explicit
-    /// `gwae run <cmd>` still wins, and session resurrection still wins,
-    /// since both are more specific than a standing preference.
-    ///
-    /// Set this when the first pane should be a tool rather than a shell,
-    /// e.g. `startup_command = "yazi ~"` for a file manager. The string is
-    /// shell-split (no shell is involved), so `~` is passed through to the
-    /// program; use an absolute path if the program does not expand it.
     #[serde(default)]
     pub startup_command: String,
-    /// Show the centered cheat-sheet HUD once at launch (default: false).
-    /// `false` starts with a clean screen; `⌥+/` still brings it up.
     #[serde(default = "default_startup_hud")]
     pub startup_hud: bool,
-    /// Chrome color overrides, layered key by key on the enforced retro
-    /// default (true-black panels, high-contrast functional colors). Every
-    /// key accepts a 256-color index (`12`), a hex RGB string (`"#00ffff"`),
-    /// or `"default"` for the terminal's own color. Unset keys keep retro.
-    /// No presets, no picker: hand-edit only, applied live on save.
     pub theme: ThemeConfig,
-    /// Image-pane promotion: `auto` (default) or `off`. Unknown values fail
-    /// the config check the same way other mistyped keys do.
     pub image_pane: ImagePane,
-    /// The minimap: a small bottom-right grid showing each strip (row) and its
-    /// panes (columns), with the focused strip and column highlighted.
     pub minimap: Minimap,
-    /// Milliseconds the event loop's timer tick waits between housekeeping
-    /// passes (terminal size re-check, note expiry, status flips) while the
-    /// session is active; the loop backs off to 30ms once the screen has
-    /// been quiet for 750ms, so an idle session stays cheap. Keystrokes and
-    /// pane output wake the loop directly regardless of this value, so it
-    /// no longer affects input latency. Valid range 1..50.
     #[serde(default = "default_input_poll_ms")]
     pub input_poll_ms: u64,
-    /// Staying current: whether gwae checks for new releases, and how it is
-    /// allowed to upgrade itself. See `docs/UPDATES.md`.
     pub update: Update,
 }
 
@@ -178,7 +89,6 @@ impl Default for Config {
 }
 
 impl Config {
-    /// The default config file path for this user.
     pub fn default_path() -> PathBuf {
         if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
             return PathBuf::from(xdg).join("gwae/gwae.toml");
@@ -188,22 +98,10 @@ impl Config {
             .join(".config/gwae/gwae.toml")
     }
 
-    /// The chrome palette: the enforced retro default, plus whatever the
-    /// user overrode under `[theme]`. There is no preset and no `theme`
-    /// name key; the default is always [`Palette::RETRO`].
     pub fn palette(&self) -> Palette {
         self.theme.resolve()
     }
 
-    /// Adopt the appearance settings from `new`, keeping everything that
-    /// cannot safely change while the TUI is running.
-    ///
-    /// Live reload only re-reads the file; it does not re-run startup. So
-    /// settings that were *consumed once* at launch are deliberately kept:
-    /// `startup_panes` (the panes already exist). `agent` is adopted,
-    /// not kept: `⌥+;` reads it on every press, so a save from `gwae agent`
-    /// applies to the next agent pane. Everything that is read afresh
-    /// every frame - minimap, scroll behavior - is adopted.
     pub fn adopt_appearance(&mut self, new: Config) {
         let Config {
             startup_panes,
@@ -213,30 +111,20 @@ impl Config {
         } = self.clone();
         *self = Config {
             startup_panes,
-            // Kept for the same reason as `startup_panes`: the launch panes
-            // already exist, so an edited list means nothing until relaunch.
             startup_pane,
-            // Kept: the running session may have overridden it via `--dir`
-            // or `⌥+d`, and a config edit must not yank panes back to the
-            // file's value.
             agent_dir,
             ..new
         };
-        // `startup_panes` stays pinned because it was consumed once at launch.
     }
 
-    /// Directory new panes start in: `agent_dir`, or "" when unset.
     pub fn spawn_dir(&self) -> &str {
         &self.agent_dir
     }
 
-    /// Whether agent spawns follow the focused pane's cwd (see the field).
     pub fn spawn_follows_focused_cwd(&self) -> bool {
         self.spawn_in_focused_cwd
     }
 
-    /// Load config from `path`, falling back to defaults if the file is
-    /// missing or unparseable (with a warning).
     pub fn load(path: &std::path::Path) -> Config {
         match Config::load_checked(path) {
             Ok(c) => c,
@@ -247,13 +135,6 @@ impl Config {
         }
     }
 
-    /// Load config from `path`, returning the parse error instead of
-    /// swallowing it.
-    ///
-    /// A missing file is not an error: it yields the defaults, same as
-    /// [`Config::load`]. Live reload uses this so it can tell the user their
-    /// edit is broken rather than silently reverting to the
-    /// defaults, which would look like the reload itself had misbehaved.
     pub fn load_checked(path: &std::path::Path) -> Result<Config, String> {
         match std::fs::read_to_string(path) {
             Ok(text) => toml::from_str(&text).map_err(|e| e.to_string()),
@@ -261,25 +142,13 @@ impl Config {
         }
     }
 
-    /// The config file's last-modified time, or `None` when there is no file
-    /// (or the filesystem does not report one).
-    ///
-    /// Used to detect edits without a filesystem-watch dependency: one `stat`
-    /// per poll is cheap next to the render loop's existing work.
     pub fn mtime(path: &std::path::Path) -> Option<std::time::SystemTime> {
         std::fs::metadata(path).ok()?.modified().ok()
     }
 }
 
-/// Where and how the minimap/status chrome is shown.
-///
-/// Only `off` remains: the centered dashboard on ⌥ hold is the one map. The
-/// retired `overlay` / `edge_ticks` modes are parse errors. Legacy values
-/// `reserved` and `reserved_quasimode` parse as `off` for compatibility.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MinimapMode {
-    /// No minimap/status chrome at all. Hold ⌥ to see the centered
-    /// dashboard, or `⌥+/` for the cheat-sheet.
     #[default]
     Off,
 }
@@ -301,7 +170,6 @@ impl<'de> Deserialize<'de> for MinimapMode {
             {
                 match v.to_ascii_lowercase().as_str() {
                     "off" => Ok(MinimapMode::Off),
-                    // legacy bottom-row modes → off
                     "reserved" | "reserved_quasimode" => Ok(MinimapMode::Off),
                     _ => Err(de::Error::unknown_variant(v, &["off"])),
                 }
@@ -317,29 +185,10 @@ impl<'de> Deserialize<'de> for MinimapMode {
     }
 }
 
-/// How gwae keeps itself current (see `crate::update`, ADR-016).
-///
-/// The defaults are "tell me, never act": a once-a-day check that only ever
-/// results in a one-line notice, and an upgrade that happens when the user
-/// runs `gwae upgrade` and not before. Nothing in this table can cause
-/// software to be installed on the machine on its own.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct Update {
-    /// Check GitHub for a newer release at startup, at most once a day, and
-    /// show a one-line notice if there is one. The request is an
-    /// unauthenticated HEAD of the `releases/latest` redirect: it sends
-    /// nothing about you or your machine, not even the installed version.
-    /// `GWAE_NO_UPDATE_CHECK=1` turns it off without editing this file.
     pub check: bool,
-    /// How this gwae was installed, when the automatic detection is wrong or
-    /// cannot tell. `brew` is the primary route, `install.sh` the supported
-    /// fallback; the rest are legacy
-    /// routes detection still understands. One of `brew`, `install.sh`,
-    /// `cargo`, `cargo-git`, `source`, `nix`, `system`. Empty (the default) means
-    /// "detect it", which uses the installer's receipt when there is one and
-    /// the binary's path otherwise. `gwae doctor` prints what it decided and
-    /// whether it was a fact or a guess.
     pub source: String,
 }
 
@@ -353,9 +202,6 @@ impl Default for Update {
 }
 
 impl Update {
-    /// The configured source, parsed. `None` means "detect", including when
-    /// the user wrote something unrecognized, which `gwae doctor` reports
-    /// rather than letting it silently pin the wrong route.
     pub fn source(&self) -> Option<crate::update::Source> {
         if self.source.trim().is_empty() {
             return None;
@@ -373,7 +219,6 @@ impl Update {
         }
     }
 
-    /// Whether `update.source` was written but not understood, for `doctor`.
     pub fn bad_source(&self) -> Option<&str> {
         let s = self.source.trim();
         if s.is_empty() || crate::update::Source::parse(s).is_some() {
@@ -382,34 +227,20 @@ impl Update {
         Some(s)
     }
 
-    /// The install source actually in effect: the configured one, or what
-    /// detection makes of this machine.
-    ///
-    /// Resolved once at startup rather than at notice time so the background
-    /// check does not have to re-probe the filesystem to phrase its one line.
     pub fn source_detected(&self) -> crate::update::Source {
         crate::update::detect(&crate::update::probe(self.source()))
     }
 }
 
-/// The minimap widget: which strips (rows) and panes (columns) exist and
-/// which is focused.
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(default)]
 pub struct Minimap {
-    /// Draw the minimap at all (kill-switch, kept for backward compat).
     pub show: bool,
-    /// Presentation mode. Only `off` (default): the centered dashboard on
-    /// ⌥ hold. Legacy `reserved` / `reserved_quasimode` parse as `off`.
     pub mode: MinimapMode,
-    /// Maximum number of strips (rows) the centered dashboard shows; extra
-    /// strips are cut off and counted.
     pub max_rows: u16,
 }
 
 impl Minimap {
-    /// How many bottom rows are reserved for chrome. No longer used: the
-    /// bottom status row has been removed, so this always returns 0.
     pub fn chrome_rows(&self) -> u16 {
         0
     }
@@ -436,11 +267,6 @@ mod tests {
 
     #[test]
     fn cheat_sheet_labels_name_the_platform_modifier() {
-        // The cheat-sheet is the only keybinding doc most users ever read,
-        // so its labels must speak the ⌥ vocabulary, never `Alt` — the
-        // labels use the macOS glyphs on every platform (on Windows that
-        // is the Alt key). The two ⌃+⇧ scroll rows and the host's
-        // native paste are exceptions: they name their own modifier.
         let m = keys::mod_key();
         let ctrl = keys::ctrl_key();
         assert_eq!(m, "⌥");
@@ -474,11 +300,6 @@ mod tests {
 
     #[test]
     fn cheat_sheet_does_not_teach_dead_keys() {
-        // Every machine-checkable cheat-sheet row must name a chord the
-        // dispatcher really handles (`advertised_bindings_match_the_dispatcher`
-        // feeds each entry through the real `handle_key`). What is left to
-        // assert here is the shape of the prose rows: they must not read as
-        // bare key presses that would just type into the focused pane.
         let m = keys::mod_key();
         let ctrl = keys::ctrl_key();
         for b in crate::binds::BINDS {
@@ -506,8 +327,6 @@ mod tests {
 
     #[test]
     fn retired_mouse_keys_are_ignored_not_fatal() {
-        // Old configs still on disk must keep loading: the keys are gone, so
-        // they are simply not read rather than a parse error.
         let cfg = parse("mouse = false\nscroll_lines = 7\nstartup_panes = 2\n");
         assert_eq!(cfg.startup_panes, 2);
     }
@@ -516,7 +335,6 @@ mod tests {
     fn defaults_apply_when_omitted() {
         let cfg = parse("");
         assert_eq!(cfg.startup_panes, 1);
-        // Chrome is the enforced retro default unless overridden.
         assert_eq!(cfg.palette(), Palette::RETRO);
     }
 
@@ -529,9 +347,6 @@ mod tests {
 
     #[test]
     fn retired_theme_keys_are_ignored_not_fatal() {
-        // Old configs still on disk must keep loading: bare `theme = "..."`
-        // names, `[theme] preset`, and legacy color keys are simply not read
-        // as overrides rather than a parse error.
         let cfg = parse(
             "theme = \"nord\"\nbackground = 235\nfocus_color = 36\nskeleton_color = \"#333333\"\n",
         );
@@ -543,8 +358,6 @@ mod tests {
 
     #[test]
     fn startup_command_and_hud_default_to_shell_without_flash() {
-        // Defaults: the first pane is a shell and the cheat-sheet stays
-        // hidden. Only an explicit local config opts in.
         assert_eq!(parse("").startup_command, "");
         assert!(!parse("").startup_hud);
         assert_eq!(
@@ -562,9 +375,6 @@ mod tests {
 
     #[test]
     fn startup_pane_list_parses_widths_and_commands() {
-        // The init-written default: a quarter harness pane (no command) and
-        // a half-width yazi pane. Both the widths and the commands must
-        // survive the round trip, or launch builds the wrong strip.
         let cfg = parse(
             "[[startup_pane]]\nwidth = \"quarter\"\n\n\
              [[startup_pane]]\nwidth = \"half\"\ncommand = \"yazi ~\"\n",
@@ -580,9 +390,7 @@ mod tests {
             Width::Preset(gwae_layout::Preset::Half)
         );
         assert_eq!(cfg.startup_pane[1].command, "yazi ~");
-        // Absent list stays empty so the `startup_panes` fallback applies.
         assert!(parse("").startup_pane.is_empty());
-        // An entry with no width gets the default new-column width.
         let cfg = parse("[[startup_pane]]\ncommand = \"htop\"\n");
         assert_eq!(cfg.startup_pane[0].width, Width::DEFAULT);
     }
@@ -618,8 +426,6 @@ mod tests {
 
     #[test]
     fn retired_minimap_show_counts_is_ignored_not_fatal() {
-        // The dashboard footer tally is gone; an old config naming
-        // `show_counts` must still load with the rest of [minimap] applied.
         for v in ["true", "false"] {
             let cfg = parse(&format!("[minimap]\nshow_counts = {v}\nmax_rows = 4\n"));
             assert_eq!(cfg.minimap.max_rows, 4);
@@ -628,16 +434,12 @@ mod tests {
 
     #[test]
     fn retired_spawndir_keys_are_ignored_not_fatal() {
-        // Old configs may name per-harness dirs or picker roots; those keys
-        // are gone, so they are simply not read rather than a parse error.
         let cfg = parse("harness_dirs = { jcode = \"~/git/gwae\" }\nagent_dirs = [\"~/notes\"]\nagent_dir_roots = [\"~/work\"]\nagent_dir = \"~/git\"\n");
         assert_eq!(cfg.spawn_dir(), "~/git");
     }
 
     #[test]
     fn retired_agents_key_is_ignored_not_fatal() {
-        // The `agents` list is gone; unknown keys are ignored,
-        // so old configs naming it must still load.
         let cfg = parse("agents = [\"zz\"]\nagent = \"claude\"\n");
         assert_eq!(cfg.agent, "claude");
     }
@@ -651,7 +453,6 @@ mod tests {
 
     #[test]
     fn spawn_in_focused_cwd_defaults_on_and_parses_false() {
-        // New panes follow the focused pane unless the config opts out.
         assert!(parse("").spawn_in_focused_cwd);
         assert!(parse("startup_hud = false").spawn_in_focused_cwd);
         assert!(Config::default().spawn_in_focused_cwd);
@@ -661,9 +462,6 @@ mod tests {
 
     #[test]
     fn live_reload_adopts_the_override_but_keeps_session_state() {
-        // `agent` is read on every ⌥+; press, so an edit applies to
-        // the next spawn. `startup_panes` was consumed at launch and
-        // `agent_dir` may hold a live ⌥+d pick: both survive the reload.
         let mut live = parse("startup_panes = 3\nagent_dir = \"~/live\"\n");
         live.adopt_appearance(parse(
             "agent = \"claude\"\nstartup_panes = 9\nagent_dir = \"~/file\"\n",

@@ -6,7 +6,6 @@ members = [
     "crates/gwae-term",
     "crates/gwae-testkit",
 ]
-# Workspace-wide version (SemVer) is defined under [workspace.package].
 
 [workspace.package]
 version = "1.9.0"
@@ -16,34 +15,25 @@ repository = "https://github.com/hongnoul/gwae"
 license = "MIT"
 
 [workspace.dependencies]
-# --- PTY spawn/resize (ConPTY on Windows). Same crate family as jcode-desktop. ---
 portable-pty = "0.9"
 
-# --- Terminal I/O + input decode. crossterm is the default; termwiz may win ADR-004. ---
 crossterm = "0.28"
 
-# --- Emulator: primary-screen reflow and bounded scrollback (ADR-004). ---
 alacritty_terminal = { version = "0.25.1", default-features = false }
 
-# --- Width oracle: detect host/emulator disagreement on glyph width. ---
 unicode-width = "0.2"
 
-# --- Unix signals: kill a pane's whole descendant tree on teardown. ---
 libc = "0.2"
 
-# --- Config ---
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"
 
-# --- CLI ---
 clap = { version = "4", features = ["derive"] }
 
-# --- Observability ---
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
-# --- Testing ---
 proptest = "1"
 insta = "1"
 

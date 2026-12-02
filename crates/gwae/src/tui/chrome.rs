@@ -1,5 +1,3 @@
-//! Chrome: HUD facts, center minimap dashboard, toasts, edge ticks (verbatim move from `tui/mod.rs`).
-
 use gwae_layout::{Layout, PaneId};
 use gwae_term::{CColor, Cell};
 
@@ -8,10 +6,6 @@ use crate::theme::Palette;
 use super::render::draw_focus_frame;
 use super::Rect;
 
-/// Paint a block of pre-wrapped text centered in `rect`.
-///
-/// Each line keeps its relative indentation and any line that would run past
-/// the rect is clipped rather than wrapping into the neighbouring box.
 pub(crate) fn draw_art(out: &mut [Cell], cols: u16, rect: Rect, lines: &[String], color: CColor) {
     let bw = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0) as u16;
     if bw == 0 || bw > rect.w {
@@ -33,10 +27,6 @@ pub(crate) fn draw_art(out: &mut [Cell], cols: u16, rect: Rect, lines: &[String]
             }
             let idx = y as usize * cols as usize + x as usize;
             if let Some(c) = out.get_mut(idx) {
-                // Only the glyph and its color are ours: the cell keeps the
-                // background the box was filled with, so the art blends into
-                // the terminal backdrop instead of stamping a differently
-                // colored rectangle over it.
                 let bg = c.style.bg;
                 *c = Cell {
                     ch,
@@ -53,25 +43,12 @@ pub(crate) fn draw_art(out: &mut [Cell], cols: u16, rect: Rect, lines: &[String]
     }
 }
 
-/// Everything the ⌥-hold overlay knows that the layout alone cannot tell it:
-/// the dev autobuild state.
-///
-/// It is a plain data bag built at the call site from the live PTY panes so
-/// the drawing code stays a pure function of the frame's facts, and so every
-/// decoration can be tested without spawning a pty.
 #[derive(Default)]
 pub(crate) struct HudFacts {
-    /// In-flight dev autobuild phase (`GWAE_DEV_WATCH=1`): stamps a dim
-    /// status pill (`building…`, `linking…`, `signing…`) onto the HUD frame
-    /// so the work reads without touching any pane. `None` when idle.
     pub(crate) build: Option<BuildPill>,
-    /// Held dev watch state: when the crash-loop guard pins the last good
-    /// image, this carries the reason (`reload held…`). `None` normally.
     pub(crate) held: Option<String>,
 }
 
-/// The dev autobuild pill: what the session is doing while the user keeps
-/// working on the last good image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) enum BuildPill {
@@ -81,10 +58,6 @@ pub(crate) enum BuildPill {
     Failed,
 }
 
-/// Stamp the dev autobuild pill onto the top frame row of `rect`, centered
-/// inside the frame. Dim by design:
-/// the build is background work and the panes keep showing the last good
-/// image. No-op when the panel is too narrow.
 pub(crate) fn stamp_build_pill(
     out: &mut [Cell],
     cols: u16,
@@ -114,8 +87,6 @@ pub(crate) fn stamp_build_pill(
     }
 }
 
-/// Stamp the watch-held reason one row above the bottom frame of `rect`. Dim and
-/// clipped to the frame.
 pub(crate) fn stamp_held_note(
     out: &mut [Cell],
     cols: u16,
@@ -139,7 +110,6 @@ pub(crate) fn stamp_held_note(
     }
 }
 
-/// WCAG relative luminance, with sRGB channels linearized before weighting.
 pub(crate) fn relative_luminance(r: u8, g: u8, b: u8) -> f64 {
     let linear = |v: u8| {
         let v = f64::from(v) / 255.0;
@@ -152,8 +122,6 @@ pub(crate) fn relative_luminance(r: u8, g: u8, b: u8) -> f64 {
     0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
 }
 
-/// Choose the higher-contrast black/white ink for a known RGB background.
-/// Unknown terminal colors must use the neutral tile fallback instead.
 pub(crate) fn contrast_fg(bg: CColor, _pal: &Palette) -> CColor {
     match bg {
         CColor::Rgb(r, g, b) => {
@@ -168,9 +136,6 @@ pub(crate) fn contrast_fg(bg: CColor, _pal: &Palette) -> CColor {
     }
 }
 
-/// ANSI indices are user-remappable, so never guess their brightness.
-/// Keep addresses on the terminal's own foreground/background pair. Status
-/// glyphs and focus markers still carry color, without a saturated text fill.
 pub(crate) fn tile_colors(bg: CColor, pal: &Palette) -> (CColor, CColor) {
     match bg {
         CColor::Rgb(..) => (contrast_fg(bg, pal), bg),
@@ -178,9 +143,6 @@ pub(crate) fn tile_colors(bg: CColor, pal: &Palette) -> (CColor, CColor) {
     }
 }
 
-/// The inclusive column-index range of a strip that is currently on screen,
-/// or `None` when the whole strip fits (in which case there is nothing to
-/// point out: the viewport *is* the strip).
 pub(crate) fn visible_column_range(
     layout: &Layout,
     row_idx: usize,
@@ -206,44 +168,21 @@ pub(crate) fn visible_column_range(
     first.map(|f| (f, last))
 }
 
-/// Where every piece of the ⌥-hold dashboard lands.
-///
-/// Geometry is computed once, by [`plan_center_minimap`], and then consumed
-/// twice: to paint the panel and to resolve a click on a tile back to a pane.
-/// Sharing one plan is what keeps those two from drifting apart, which is
-/// exactly how "click focuses the wrong pane" bugs are born.
 pub(crate) struct HudPlan {
-    /// The panel's screen rect, frame included.
     pub(crate) rect: Rect,
-    /// Screen y of each shown strip's tile row.
     pub(crate) row_y: Vec<u16>,
-    /// Screen y of each strip's viewport ruler, when that strip overflows.
     pub(crate) ruler_y: Vec<Option<u16>>,
-    /// The visible column range of each shown strip, when it overflows.
     pub(crate) rulers: Vec<Option<(usize, usize)>>,
-    /// Screen x of map cell 0 (past the frame and the strip gutter).
     pub(crate) map_ox: u16,
-    /// Gutter labels, one per shown strip, and the gutter's width in cells.
     pub(crate) gutter: Vec<String>,
     pub(crate) gutter_w: u16,
-    /// The tiles to paint (already limited to the shown strips, with `y`
-    /// rebased to the shown window so `0` is the first visible strip).
     pub(crate) map: gwae_layout::minimap::Minimap,
-    /// Strips cut off the window, if any (total above + below).
     pub(crate) hidden: usize,
-    /// Strips cut off above the shown window (0 when pinned to the top).
     pub(crate) hidden_before: usize,
-    /// The first inner column.
     pub(crate) inner_ox: usize,
-    /// Screen y of the `⋯ +N strips` truncation note: its own inner row
-    /// below the last strip (and its ruler), above the bottom frame row.
     pub(crate) note_y: Option<u16>,
 }
 
-/// Lay out the ⌥-hold dashboard, or `None` when it cannot be shown.
-///
-/// Pure geometry: no palette, no painting, so a test can assert where things
-/// land without reading pixels back out of a frame buffer.
 pub(crate) fn plan_center_minimap(
     cols: u16,
     rows: u16,
@@ -255,12 +194,9 @@ pub(crate) fn plan_center_minimap(
         return None;
     }
 
-    // No strip gutter: tiles carry no identifiers, position says it all.
     let all_gutter: Vec<String> = Vec::new();
     let gutter_w = 0u16;
     let room = cols.saturating_sub(2 + 4).min(cols * 2 / 3).max(1);
-    // Every pane is the same square tile (2 cells x 1 row), abutting with
-    // no gap; fall back to proportional widths only when squares cannot fit.
     let mut map = minimap::build_square(layout, 2, 0);
     if map.width > room {
         map = minimap::build_scaled(layout, room, cols, minimap::Scale::Proportional);
@@ -269,9 +205,6 @@ pub(crate) fn plan_center_minimap(
     if capacity == 0 || map.width == 0 {
         return None;
     }
-    // The window follows focus: strips past `max_rows` stay reachable instead
-    // of being silently cut off the bottom. Pinned to the top while focus is
-    // early, to the bottom while it is late, and centered on focus between.
     let focus_row = layout
         .rows
         .iter()
@@ -293,8 +226,6 @@ pub(crate) fn plan_center_minimap(
         .filter(|(i, _)| *i >= start && *i < end)
         .map(|(_, g)| g.clone())
         .collect();
-    // Rebase the shown tiles so `y = 0` is the first visible strip: paint
-    // and click-to-focus both index into the window, not the full layout.
     if start > 0 || (map.height as usize) > shown_rows as usize {
         map.cells
             .retain(|c| (c.y as usize) >= start && (c.y as usize) < end);
@@ -304,8 +235,6 @@ pub(crate) fn plan_center_minimap(
         map.height = shown_rows;
     }
 
-    // Each strip that overflows the screen gets a ruler row under its tiles,
-    // so the two always read together.
     let rulers: Vec<Option<(usize, usize)>> = (0..shown_rows as usize)
         .map(|i| visible_column_range(layout, start + i, cols))
         .collect();
@@ -319,7 +248,6 @@ pub(crate) fn plan_center_minimap(
     } else {
         0
     };
-    // Wide enough for the truncation note too, so it never runs into the frame.
     let inner_w = map_row_w.max(note_w);
     let bw = inner_w + 2;
     let bh = body_rows + 2;
@@ -342,7 +270,6 @@ pub(crate) fn plan_center_minimap(
             ruler_y.push(None);
         }
     }
-    // The note owns the last body row, reserved by `body_rows` above.
     let note_y = (hidden > 0).then_some(y as u16);
     Some(HudPlan {
         rect: Rect {
@@ -365,7 +292,6 @@ pub(crate) fn plan_center_minimap(
     })
 }
 
-/// The `⋯ +N strips` text for strips cut above/below the shown window.
 pub(crate) fn truncation_note(before: usize, after: usize) -> String {
     let s = |n: usize| if n == 1 { "" } else { "s" };
     match (before, after) {
@@ -375,8 +301,6 @@ pub(crate) fn truncation_note(before: usize, after: usize) -> String {
     }
 }
 
-/// Which pane a click at `(x, y)` lands on, given a drawn dashboard. `None`
-/// when the point is not on a tile.
 pub(crate) fn hud_pane_at(plan: &HudPlan, x: u16, y: u16) -> Option<PaneId> {
     let ry = plan.row_y.iter().position(|r| *r == y)?;
     plan.map
@@ -386,20 +310,6 @@ pub(crate) fn hud_pane_at(plan: &HudPlan, x: u16, y: u16) -> Option<PaneId> {
         .map(|c| c.pane)
 }
 
-/// Centered agent dashboard, revealed while ⌥/Alt is held.
-///
-/// One row per strip, one tile per pane, tile width proportional to the
-/// column's real width share. Spatial-only: each tile shows only the column
-/// address and its status color/glyph. Titles and ages are omitted — the map
-/// shows *where* panes are, not *what* they are (which lives in the pane
-/// chrome itself). The strip's visible column span is still underscored.
-///
-/// A gutter names each strip, the footer counts panes by status and spells
-/// the keys that act on what you are looking at.
-///
-/// Plan-and-paint in one call. The render loop keeps the two apart (it needs
-/// the plan for click-to-focus); tests, which only care about what lands on
-/// the screen, use this.
 #[cfg(test)]
 pub(crate) fn draw_center_minimap(
     out: &mut [Cell],
@@ -415,8 +325,6 @@ pub(crate) fn draw_center_minimap(
     }
 }
 
-/// Paint a planned dashboard. Split from [`plan_center_minimap`] so geometry
-/// is decided once and reused by click-to-focus.
 pub(crate) fn paint_center_minimap(
     out: &mut [Cell],
     cols: u16,
@@ -430,7 +338,6 @@ pub(crate) fn paint_center_minimap(
     let (ox, oy) = (plan.rect.x as usize, plan.rect.y as usize);
     let (bw, bh) = (plan.rect.w as usize, plan.rect.h as usize);
     let bg = pal.surface;
-    // Fill box interior with the panel background.
     for y in 0..bh {
         for x in 0..bw {
             if let Some(c) = out.get_mut((oy + y) * cols as usize + (ox + x)) {
@@ -447,7 +354,6 @@ pub(crate) fn paint_center_minimap(
             }
         }
     }
-    // No outline: the filled surface alone sets the panel apart.
     let inner_ox = plan.inner_ox;
     let put = |out: &mut [Cell], x: u16, y: u16, ch: char, fg: CColor, bg: CColor, bold: bool| {
         if x >= cols || y >= rows {
@@ -469,7 +375,6 @@ pub(crate) fn paint_center_minimap(
         }
     };
     let map_ox = plan.map_ox as usize;
-    // Strip gutter (windowed: `gutter[i]` names layout strip `hidden_before + i`).
     for (i, gy) in plan.row_y.iter().enumerate() {
         let focused = layout
             .rows
@@ -504,15 +409,11 @@ pub(crate) fn paint_center_minimap(
         };
         let (fg, bgc) = tile_colors(bgc, pal);
         let gy = plan.row_y[tile.y as usize] as usize;
-        // A blank colored square: no glyph, color alone carries status and
-        // focus. With indexed/native palettes tile_colors maps the bg to the
-        // terminal Default, so tiles are invisible there (accepted).
         for dx in 0..tile.w as usize {
             let x = map_ox + tile.x as usize + dx;
             put(out, x as u16, gy as u16, ' ', fg, bgc, tile.focus_col);
         }
     }
-    // Viewport ruler: which columns of each strip are actually on screen.
     for (i, ry) in plan.ruler_y.iter().enumerate() {
         let (Some(ry), Some((first, last))) = (ry, plan.rulers[i]) else {
             continue;
@@ -541,7 +442,6 @@ pub(crate) fn paint_center_minimap(
             );
         }
     }
-    // Truncation is never silent: strips cut off above/below are counted.
     if let Some(ny) = plan.note_y {
         let after = plan.hidden.saturating_sub(plan.hidden_before);
         let more = truncation_note(plan.hidden_before, after);
@@ -562,24 +462,11 @@ pub(crate) fn paint_center_minimap(
     }
 }
 
-/// Center HUD: a concise cheat-sheet of every keybind, shown at startup and
-/// toggled with `⌥+/`. Persists until the next key press.
-///
-/// Attention (Idle/Failed panes) is deliberately *not* surfaced here: the
-/// ambient chrome already carries it (pane tints, right-edge strip ticks,
-/// minimap glyphs) and `⌥+g` jumps to the pane that wants you on demand.
 pub(crate) fn draw_center_hud(out: &mut [Cell], cols: u16, rows: u16, pal: &Palette) {
     let focus_color = pal.accent;
     if cols < 30 || rows < 9 {
         return;
     }
-    // Cheat-sheet as a spreadsheet: two (key, action) column pairs with a
-    // header row and ruled grid lines, so keys line up in a scannable table
-    // rather than reading as a paragraph of hints.
-    //
-    // Both columns are rendered from [`crate::binds::BINDS`], the single
-    // source of truth that a test cross-checks against `handle_key`, so the
-    // HUD cannot advertise a key the dispatcher does not implement.
     let rows_for = |g: crate::binds::Group| -> Vec<(String, &'static str)> {
         crate::binds::group(g)
             .map(|b| (b.label(), b.desc))
@@ -587,7 +474,6 @@ pub(crate) fn draw_center_hud(out: &mut [Cell], cols: u16, rows: u16, pal: &Pale
     };
     let nav = rows_for(crate::binds::Group::Navigate);
     let panes = rows_for(crate::binds::Group::Panes);
-    // Column widths sized to their widest cell, header included.
     let width_of = |hdr: &str, it: &[(String, &str)], first: bool| -> usize {
         it.iter()
             .map(|e| {
@@ -607,7 +493,6 @@ pub(crate) fn draw_center_hud(out: &mut [Cell], cols: u16, rows: u16, pal: &Pale
         width_of("key", &panes, true),
         width_of("panes", &panes, false),
     ];
-    // Each cell is ` text `; columns joined by a vertical rule.
     let table_w: usize = w.iter().map(|c| c + 2).sum::<usize>() + 3;
     let cell = |text: &str, i: usize| -> String { format!(" {:<width$} ", text, width = w[i]) };
     let rule = |m: char| -> String {
@@ -723,10 +608,6 @@ mod tests {
     use gwae_term::{CColor, Cell};
     use std::collections::HashMap;
 
-    /// The host terminal's own colors for tests that pin terminal-native
-    /// behavior: default fg/bg plus ANSI indices. (The prod `TERMINAL` const
-    /// was retired with the theme refactor; tests that need a native palette
-    /// build it here.)
     fn pal_terminal() -> Palette {
         Palette {
             base: CColor::Default,
@@ -740,10 +621,6 @@ mod tests {
 
     #[test]
     fn hud_and_center_minimap_panels_use_terminal_colors() {
-        // The HUD and centered minimap are the only chrome that uses
-        // `surface` and `text`, and they are reachable only while holding
-        // Option, so no render test above covers them. Assert both panels
-        // paint the terminal-native palette.
         let mut layout = Layout::default();
         let r2 = layout.new_row();
         let p = layout.alloc_pane();
@@ -787,7 +664,6 @@ mod tests {
         let r2 = layout.new_row();
         let p = layout.alloc_pane();
         layout.add_column(r2, gwae_layout::Width::Cells(20), vec![p]);
-        // The strip-2 pane is unfocused, so its tile wears the overlay fill.
         let mm = crate::config::Minimap {
             mode: crate::config::MinimapMode::Off,
             ..Default::default()
@@ -808,8 +684,6 @@ mod tests {
             .iter()
             .any(|c| c.ch == '╭' || c.ch == '╮' || c.ch == '╰' || c.ch == '╯');
         assert!(!has_frame, "center minimap has no outline");
-        // Tiles are blank colored squares: unfocused tiles wear the overlay
-        // fill, and no glyph or address is painted.
         let pal = Palette::default();
         assert!(
             out.iter().any(|c| c.ch == ' ' && c.style.bg == pal.overlay),
@@ -820,9 +694,6 @@ mod tests {
                 assert_eq!(c.ch, ' ', "tiles carry no glyph");
             }
         }
-        // A lone pane still gets a one-tile dashboard, so the hold always
-        // answers where focus is instead of going silent. RGB palette: an
-        // indexed accent would map the focused fill to the terminal default.
         let single = Layout::new(1);
         let (sc, sr) = (80u16, 24u16);
         let mut out2 = vec![Cell::default(); sc as usize * sr as usize];
@@ -835,8 +706,6 @@ mod tests {
 
     #[test]
     fn center_minimap_has_no_footer() {
-        // No footer at all: no tally, no key hints. The panel is the frame
-        // plus one row per strip; `\u{2325}+/` owns key help.
         let layout = Layout::default();
         {
             let mm = crate::config::Minimap::default();
@@ -870,15 +739,12 @@ mod tests {
                 );
             }
         }
-        // A lone pane still plans a one-tile dashboard.
         let single = Layout::new(1);
         let mm = crate::config::Minimap::default();
         let lone = plan_center_minimap(100, 24, &single, &mm).expect("lone pane plans");
         assert_eq!(lone.row_y.len(), 1, "one tile row");
         assert_eq!(lone.map.cells.len(), 1, "one tile");
         assert_eq!(lone.rect.h, 3, "frame plus one tile row");
-        // Clicking the lone tile resolves to the only pane, so the plan and
-        // the click path agree even with nowhere else to focus.
         let pid = single.panes.keys().next().copied().unwrap();
         assert_eq!(
             hud_pane_at(&lone, lone.map_ox, lone.row_y[0]),
@@ -890,14 +756,12 @@ mod tests {
     #[test]
     fn contrast_fg_defers_to_terminal_defaults_for_unknown_colors() {
         let term = pal_terminal();
-        // Unknown colors defer to terminal defaults rather than guessing white ink.
         assert_eq!(contrast_fg(CColor::Idx(4), &term), CColor::Default);
         assert_eq!(contrast_fg(CColor::Default, &term), CColor::Default);
     }
 
     #[test]
     fn rgb_tile_text_meets_contrast_target() {
-        // Sample the RGB cube, including the midtones the old heuristic missed.
         for r in (0..=255).step_by(17) {
             for g in (0..=255).step_by(17) {
                 for b in (0..=255).step_by(17) {
@@ -951,9 +815,6 @@ mod tests {
             for c in cells.iter().filter(|c| c.ch.is_ascii_digit()) {
                 assert_eq!(c.style.fg, CColor::Default);
             }
-            // Without a fill or an underline, focus reads via bold: every
-            // cell of the focused tile is bold, while the rest of a tile is
-            // plain (only its address cell is bold).
             if tile.focus_col {
                 assert!(
                     cells.iter().all(|c| c.style.bold),
@@ -974,7 +835,6 @@ mod tests {
         let facts = HudFacts::default();
         let out = paint_dashboard(&layout, &facts, 100, 24);
         let text = screen_rows(&out, 100).join("\n");
-        // Spatial-only: titles and ages are not rendered; only glyph+addr.
         assert!(
             !text.contains("jcode") && !text.contains("cargo"),
             "spatial tiles carry no title text, got:\n{text}"
@@ -991,15 +851,12 @@ mod tests {
 
     #[test]
     fn dashboard_underlines_the_columns_that_are_on_screen() {
-        // Eight quarter-width columns: only four fit, so the strip scrolls
-        // and the map has something to point at.
         let (mut layout, _) = dashboard_layout(8);
         let plan = plan_center_minimap(100, 24, &layout, &crate::config::Minimap::default())
             .expect("dashboard fits");
         assert_eq!(plan.rulers.len(), 1, "one strip");
         let (first, last) = plan.rulers[0].expect("an overflowing strip gets a ruler");
         assert_eq!((first, last), (0, 3), "columns 1-4 are on screen at rest");
-        // Scrolling the strip moves the ruler with it.
         let v = Viewport::new(100);
         let f = FollowScroll::default();
         for _ in 0..5 {
@@ -1012,7 +869,6 @@ mod tests {
             f2 > first && l2 > last,
             "the visible span follows the viewport: {f2}..{l2} vs {first}..{last}"
         );
-        // A strip that fits entirely has nothing to point out.
         let (small, _) = dashboard_layout(2);
         let plan3 = plan_center_minimap(100, 24, &small, &crate::config::Minimap::default())
             .expect("dashboard fits");
@@ -1025,8 +881,6 @@ mod tests {
         let plan = plan_center_minimap(100, 24, &layout, &crate::config::Minimap::default())
             .expect("dashboard fits");
         let y = plan.row_y[0];
-        // Every cell of a tile belongs to that tile's pane, so a click
-        // anywhere on it focuses the right pane.
         for tile in &plan.map.cells {
             for dx in 0..tile.w {
                 assert_eq!(
@@ -1038,7 +892,6 @@ mod tests {
             }
         }
         assert_eq!(hud_pane_at(&plan, plan.map_ox, y), Some(ids[0]));
-        // The frame rows above and below the strip are not tiles.
         assert_eq!(hud_pane_at(&plan, plan.rect.x, y), None, "frame");
         assert_eq!(
             hud_pane_at(&plan, plan.map_ox, plan.rect.y),
@@ -1051,15 +904,11 @@ mod tests {
             None,
             "bottom frame"
         );
-        // With no footer, the strip row sits directly above the bottom frame.
         assert_eq!(y + 1, bottom, "panel shrank to frame + strip row");
     }
 
     #[test]
     fn clicks_map_to_the_right_strip_after_a_truncation_note() {
-        // Ten one-pane strips, three shown, focus mid-window: every shown
-        // row still resolves to a pane of its own strip, and the note row
-        // resolves to nothing.
         let mut layout = Layout::default();
         for _ in 0..9 {
             let r = layout.new_row();
@@ -1088,9 +937,6 @@ mod tests {
 
     #[test]
     fn truncation_note_owns_its_inner_row() {
-        // Hidden strips below (focus top), above (focus bottom), and both
-        // (focus middle): the note sits on its own inner row, below every
-        // strip and ruler row, above the bottom frame, inside the frame.
         let mut layout = Layout::default();
         for _ in 0..9 {
             let r = layout.new_row();
@@ -1178,9 +1024,6 @@ mod tests {
 
     #[test]
     fn dashboard_window_follows_focus_past_max_rows() {
-        // Ten strips with room for three: focus on the last strip must pull
-        // the window down so the focused tile is visible and clickable,
-        // instead of pinning the first three rows forever.
         let mut layout = Layout::default();
         for _ in 0..9 {
             let r = layout.new_row();
@@ -1200,7 +1043,6 @@ mod tests {
             plan.map.cells.iter().any(|c| c.focus_row),
             "the focused strip must be in the window"
         );
-        // Clicking the focused row's tile resolves to a pane on that strip.
         let want: Vec<PaneId> = layout.rows.last().unwrap().columns[0].panes.clone();
         let y = *plan.row_y.last().unwrap();
         assert_eq!(
@@ -1223,8 +1065,6 @@ mod tests {
             text.contains("+7 strip"),
             "says how many are cut above:\n{text}"
         );
-        // Middle focus centers the window: strips cut on both sides, focus
-        // in the middle row, both arrows in the truncation note.
         layout.focus.row = layout.rows[5].id;
         let mid = plan_center_minimap(100, 24, &layout, &mm).expect("dashboard fits");
         assert_eq!(mid.hidden_before, 4, "four strips cut above");
@@ -1272,7 +1112,6 @@ mod tests {
 
     #[test]
     fn the_dashboard_never_paints_outside_its_own_rect() {
-        // Hostile sizes: the panel either fits entirely or is not drawn.
         let (layout, _) = dashboard_layout(6);
         for (cols, rows) in [(20u16, 8u16), (24, 9), (40, 10), (80, 24), (200, 60)] {
             let mm = crate::config::Minimap::default();
@@ -1310,19 +1149,9 @@ mod tests {
 
     #[test]
     fn grid_boundaries_are_identical_whatever_the_occupancy() {
-        // Regression: placeholder boxes for empty cells were tiled with their
-        // own `cols / 4` integer arithmetic while live columns came from the
-        // twelfths accumulator in `column_x_ranges`. At viewport widths not
-        // divisible by 4 the two disagree (at 205 cols, `cols / 4` is 51 but
-        // the real quarter boundaries are 51/103/154/205), so cell `1.2` sat
-        // at a different screen column when empty than when populated, and
-        // the grid jittered as panes appeared or as you moved between strips
-        // with different fill. Every occupancy must paint the same rules.
         let rows: u16 = 10;
         let white = CColor::Rgb(0xff, 0xff, 0xff);
         let red = CColor::Rgb(0xff, 0, 0);
-        // Widths deliberately chosen to be indivisible by 2, 3 and 4, where
-        // the two rounding schemes diverge.
         for cols in [80u16, 81, 82, 83, 100, 101, 137, 205, 206, 207] {
             let mut reference: Option<Vec<u16>> = None;
             for filled in 1..=4usize {
@@ -1354,8 +1183,6 @@ mod tests {
                     ),
                 }
             }
-            // And the grid really is the quarter grid: four boxes, so five
-            // rules counting both outer edges.
             let r = reference.unwrap();
             assert_eq!(
                 r.len(),
@@ -1373,11 +1200,9 @@ mod tests {
 
     #[test]
     fn quasimode_chrome_and_hud_defaults() {
-        // Defaults: no bottom row (Off), centered Alt HUD/minimap only.
         let mm = crate::config::Minimap::default();
         assert_eq!(mm.mode, crate::config::MinimapMode::Off);
         assert_eq!(mm.chrome_rows(), 0);
-        // Legacy values parse as Off (bottom row removed).
         let legacy: crate::config::Config =
             toml::from_str("[minimap]\nmode=\"reserved_quasimode\"").unwrap();
         assert_eq!(legacy.minimap.mode, crate::config::MinimapMode::Off);
@@ -1388,8 +1213,6 @@ mod tests {
 
     #[test]
     fn center_hud_paints_centered_box_with_cheat_sheet() {
-        // HUD flash: centered box with a concise keybind cheat-sheet. Pane
-        // attention is deliberately absent.
         let cols: u16 = 80;
         let rows: u16 = 24;
         let mut out = vec![Cell::default(); cols as usize * rows as usize];
@@ -1399,7 +1222,6 @@ mod tests {
             .iter()
             .any(|c| c.ch == '╭' || c.ch == '╮' || c.ch == '╰' || c.ch == '╯');
         assert!(has_frame, "HUD box frame painted");
-        // Whole buffer must contain the keybind lines and no attention nag.
         let all: Vec<String> = (0..rows)
             .map(|y| {
                 (0..cols)
@@ -1423,7 +1245,6 @@ mod tests {
             all.iter().any(|s| s.contains("click")),
             "HUD cheat-sheet covers mouse, got {all:?}"
         );
-        // A second draw paints the same cheat-sheet.
         let mut out2 = vec![Cell::default(); cols as usize * rows as usize];
         draw_center_hud(&mut out2, cols, rows, &pal_accent(frame_color));
         let all2: Vec<String> = (0..rows)
@@ -1437,7 +1258,6 @@ mod tests {
             all2.iter().any(|s| s.contains("focus left")),
             "startup HUD shows cheat-sheet, got {all2:?}"
         );
-        // Spreadsheet shape: header row, ruled separator, aligned columns.
         assert!(
             all2.iter()
                 .any(|s| s.contains("key") && s.contains("navigate")),
@@ -1466,7 +1286,6 @@ mod tests {
             cols_at.windows(2).all(|w| w[0] == w[1]),
             "column rules align across rows: {cols_at:?}"
         );
-        // Tiny viewport: nothing painted.
         let mut tiny = vec![Cell::default(); 10 * 4];
         draw_center_hud(&mut tiny, 10, 4, &pal_accent(frame_color));
         assert!(
@@ -1501,7 +1320,6 @@ mod tests {
                 BuildPill::Failed => "build failed",
             };
             assert!(row.contains(expect), "{pill:?} stamps, got {row:?}");
-            // The pill reads centered on the frame row.
             let badge_len = match pill {
                 BuildPill::Building => " building… ".chars().count(),
                 BuildPill::Linking => " linking… ".chars().count(),
@@ -1515,7 +1333,6 @@ mod tests {
                 "{pill:?} must center, got {row:?}"
             );
         }
-        // Held note reads on its own row and degrades on tiny frames.
         let mut out = vec![Cell::default(); 60 * 8];
         stamp_held_note(&mut out, 60, rect, &pal, "reload held");
         let row: String = out[6 * 60..7 * 60].iter().map(|c| c.ch).collect();
@@ -1536,9 +1353,6 @@ mod tests {
         assert!(tiny.iter().all(|c| c.ch == ' '), "tiny frame stays clean");
     }
 
-    /// A wide grid whose columns overflow the viewport, so the dashboard has
-    /// something to say about titles, ages, jumps and the visible span.
-    /// Returns the layout and its pane ids in column order.
     fn dashboard_layout(columns: usize) -> (Layout, Vec<PaneId>) {
         use gwae_layout::{Preset, Width};
         let mut layout = Layout::new(1);
@@ -1555,7 +1369,6 @@ mod tests {
         (layout, ids)
     }
 
-    /// Every character the dashboard painted, as one string per screen row.
     fn screen_rows(out: &[Cell], cols: u16) -> Vec<String> {
         out.chunks(cols as usize)
             .map(|r| r.iter().map(|c| c.ch).collect())
@@ -1577,7 +1390,6 @@ mod tests {
         out
     }
 
-    /// The vertical rules of the skeleton grid, by screen column.
     fn frame_boundaries(out: &[Cell], cols: u16, rows: u16) -> Vec<u16> {
         let y = (rows / 2) as usize;
         (0..cols)

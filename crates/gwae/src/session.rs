@@ -1,42 +1,11 @@
-//! Session persistence: tmux-attach feel without a daemon (dev-gated).
-//!
-//! gwae is daemon-free (ADR-011), so "attach" cannot mean reconnecting to
-//! live PTYs. It means *resurrection*: the layout tree and each pane's
-//! working directory are continuously saved to a tiny state file, and a
-//! fresh launch rebuilds the session from it. Every pane comes back as a
-//! shell in its old cwd.
-//!
-//! ## What is deliberately not stored
-//!
-//! Grid contents, scrollback, OSC 133 statuses, parser state: all either
-//! reprintable (the shell prompt) or
-//! stale the moment the process dies. The file stays a few KB and the schema
-//! stays versioning-safe, mirroring the reload handover's reasoning (see
-//! `PaneHandover`).
-//!
-//! ## Save model
-//!
-//! Always-on while gated: the event loop snapshots on a slow poll and on
-//! teardown, writing atomically (temp + rename) only when the serialized
-//! state actually changed. Quitting is therefore always a "saved quit" and
-//! needs no keybind of its own; `gwae --new` is the discard path.
-//!
-//! ## Gate
-//!
-//! `GWAE_SESSION_RESTORE=1` only. Not shipped as default behavior.
-
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// Env var that opts a session into save/restore at all.
 pub const ENABLE_VAR: &str = "GWAE_SESSION_RESTORE";
 
-/// How often the event loop snapshots the session. Slow: the state is
-/// layout + cwds, not grid bytes, and a crash loses at most this window.
 pub const SAVE_POLL: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// Whether this session saves and restores state.
 pub fn enabled() -> bool {
     std::env::var(ENABLE_VAR).is_ok_and(|v| {
         let v = v.trim();
@@ -44,34 +13,21 @@ pub fn enabled() -> bool {
     })
 }
 
-/// One pane, as it must be described to a future gwae.
-///
-/// Deliberately tiny, like `PaneHandover`: everything else about a pane is
-/// recoverable or cheap to lose.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PaneRecord {
-    /// The layout's id for this pane, so the tree and the records rejoin.
     pub id: u64,
-    /// The child's working directory at save time (libproc), so the
-    /// respawned shell starts where the old one lived, not in `~`.
     #[serde(default)]
     pub cwd: Option<PathBuf>,
 }
 
-/// Everything a future gwae needs to resurrect this session.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionState {
-    /// The serialized pane tree (widths, focus, strip scroll, row memory).
     pub layout: gwae_layout::Layout,
-    /// The panes, by layout id.
     pub panes: Vec<PaneRecord>,
-    /// The `⌥+d` spawn directory in force, so the choice survives.
     #[serde(default)]
     pub spawn_dir: Option<PathBuf>,
 }
 
-/// Where the session file lives. Mirrors `agent::harness_state_path`:
-/// `$XDG_STATE_HOME/gwae`, else `~/.local/state/gwae`.
 pub fn default_path() -> Option<PathBuf> {
     if let Some(x) = std::env::var_os("XDG_STATE_HOME").filter(|s| !s.is_empty()) {
         return Some(PathBuf::from(x).join("gwae/session.json"));
@@ -79,13 +35,10 @@ pub fn default_path() -> Option<PathBuf> {
     Some(crate::config::home_dir()?.join(".local/state/gwae/session.json"))
 }
 
-/// Serialize for the change check: save skips the write when nothing moved.
 pub fn serialize(state: &SessionState) -> Option<String> {
     serde_json::to_string(state).ok()
 }
 
-/// Persist atomically: temp file + rename, so a crash mid-write leaves the
-/// previous good state, never a torn file.
 pub fn save_serialized(path: &Path, json: &str) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
@@ -95,16 +48,11 @@ pub fn save_serialized(path: &Path, json: &str) -> Result<(), String> {
     std::fs::rename(&tmp, path).map_err(|e| format!("rename {}: {e}", path.display()))
 }
 
-/// Load the saved session, or `None` when missing or unreadable. A corrupt
-/// file must never wedge startup: losing a layout costs a fresh session,
-/// refusing to start costs everything.
 pub fn load(path: &Path) -> Option<SessionState> {
     let text = std::fs::read_to_string(path).ok()?;
     serde_json::from_str(&text).ok()
 }
 
-/// Discard the saved session (`gwae --new`): archive to `.bak` rather than
-/// delete, so one fat-fingered flag is still recoverable by hand.
 pub fn discard(path: &Path) {
     let bak = path.with_extension("json.bak");
     match std::fs::rename(path, &bak) {
@@ -114,14 +62,8 @@ pub fn discard(path: &Path) {
     }
 }
 
-/// A live process's current working directory, via libproc. `None` when the
-/// pid is gone or the kernel refuses; the restore then falls back to the
-/// spawn directory, which was the pane's birthplace anyway.
 #[cfg(target_os = "macos")]
 pub fn pid_cwd(pid: u32) -> Option<PathBuf> {
-    // SAFETY: proc_pidinfo writes at most `size` bytes into `info`, which is
-    // a plain-old-data struct zeroed beforehand; the vip_path field is a
-    // NUL-terminated C string within the struct's own storage.
     unsafe {
         let mut info: libc::proc_vnodepathinfo = std::mem::zeroed();
         let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as i32;
@@ -182,11 +124,9 @@ mod tests {
         save_serialized(&path, &json).unwrap();
         let back = load(&path).unwrap();
         assert_eq!(state, back);
-        // Discard archives rather than deletes.
         discard(&path);
         assert!(!path.exists());
         assert!(path.with_extension("json.bak").exists());
-        // Discarding again (nothing there) is silent, not an error.
         discard(&path);
         let _ = std::fs::remove_dir_all(&dir);
     }

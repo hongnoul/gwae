@@ -1,12 +1,3 @@
-//! End-to-end: `⌥+;` and `gwae agent`.
-//!
-//! `⌥+;` opens a shell pane and types the `agent` config key into it, or
-//! `gwae agent` when the key is empty. `gwae agent` asks once for the
-//! command, saves it as `agent`, and runs it. These tests drive the real
-//! binary under a real PTY.
-
-// Unix-only end to end: every session here drives a real PTY running
-// `sh` syntax (and asserts with unix tooling); Windows has neither.
 #![cfg(unix)]
 
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
@@ -15,8 +6,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
-/// A private HOME/XDG dir plus a fake PATH, so a case sees exactly the set of
-/// "installed" harnesses it asks for and never the developer's real ones.
 struct Sandbox {
     dir: std::path::PathBuf,
     bin: std::path::PathBuf,
@@ -25,10 +14,6 @@ struct Sandbox {
 impl Sandbox {
     fn new(agents: &[&str]) -> Sandbox {
         static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
-        // Under the target dir, not `temp_dir()`: on macOS the system temp
-        // lives in `/var/folders/...`, which the agent scan rightly treats
-        // as an OS directory and skips, so stubs planted there would be
-        // invisible to the discovery tests on a stock machine (and in CI).
         let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
             "gwae-agent-e2e-{}-{}",
             std::process::id(),
@@ -40,11 +25,6 @@ impl Sandbox {
         std::fs::create_dir_all(dir.join("gwae")).expect("config dir");
         for a in agents {
             let p = bin.join(a);
-            // A stub that identifies itself, so a test can prove the gateway
-            // really exec'd *this* harness and not something else.
-            // Stay alive after announcing: a real harness holds the pane, and
-            // a stub that exits would make gwae quit (last pane gone) and
-            // wipe the alt screen before a test could read it.
             std::fs::write(
                 &p,
                 format!("#!/bin/sh\necho AGENT-RAN:{a}\nexec sleep 60\n"),
@@ -72,17 +52,14 @@ impl Sandbox {
         std::fs::read_to_string(self.config_path()).unwrap_or_default()
     }
 
-    /// Run the full TUI with an explicit first-pane command.
     fn spawn_tui(&self) -> Pty {
         self.spawn_with(&["run", "sleep 60"])
     }
 
-    /// Run the full TUI exactly as a bare `gwae` launch does.
     fn spawn_tui_bare(&self) -> Pty {
         self.spawn_with(&["run"])
     }
 
-    /// Run `gwae agent` in a PTY with only the sandbox's bin on PATH.
     fn spawn(&self, args: &[&str]) -> Pty {
         let mut v = vec!["agent"];
         v.extend_from_slice(args);
@@ -102,7 +79,6 @@ impl Sandbox {
         cmd.env("XDG_CONFIG_HOME", &self.dir);
         cmd.env("XDG_STATE_HOME", self.dir.join("state"));
         cmd.env("TERM", "xterm-256color");
-        // `sh` must stay reachable: the gateway's last resort is $SHELL.
         cmd.env("PATH", format!("{}:/bin:/usr/bin", self.bin.display()));
         cmd.env("SHELL", "/bin/sh");
         for a in args {
@@ -146,7 +122,6 @@ struct Pty {
 }
 
 impl Pty {
-    /// Read until `needle` shows up, or time out with what we did see.
     fn wait_for(&self, needle: &str) -> String {
         let mut out = String::new();
         let deadline = Instant::now() + Duration::from_secs(20);
@@ -163,9 +138,6 @@ impl Pty {
         out
     }
 
-    /// Read until *every* needle has shown up. The prompt paints across
-    /// several writes, so asserting sibling strings on the read that saw the
-    /// first one is a race that only slow machines (CI) lose.
     fn wait_for_all(&self, needles: &[&str]) -> String {
         let mut out = String::new();
         let deadline = Instant::now() + Duration::from_secs(20);
@@ -182,11 +154,6 @@ impl Pty {
         panic!("never saw {missing:?} in:\n{out}");
     }
 
-    /// No guided setup remains: the gateway picker execs straight after a pick.
-    /// Accumulate output until `done` holds, nudging the TUI with `poke` each
-    /// second. The startup HUD covers the middle of the screen and only lifts
-    /// on a keypress, so a test that needs the pane underneath has to ask more
-    /// than once: the first nudge can land before the pane has painted.
     fn collect_until_poking(
         &mut self,
         timeout: Duration,
@@ -212,7 +179,6 @@ impl Pty {
         out
     }
 
-    /// Accumulate output until `done` is satisfied, or the timeout expires.
     fn collect_until(&self, timeout: Duration, done: impl Fn(&str) -> bool) -> String {
         let mut out = String::new();
         let deadline = Instant::now() + timeout;
@@ -239,14 +205,11 @@ impl Pty {
     }
 }
 
-/// Strip escape sequences and squeeze whitespace, so a phrase can be found in
-/// TUI output where the renderer chops every line into positioned cells.
 fn screen_text(raw: &str) -> String {
     let mut out = String::new();
     let mut chars = raw.chars();
     while let Some(c) = chars.next() {
         if c == '\x1b' {
-            // CSI/OSC/etc: consume up to the final byte of the sequence.
             match chars.next() {
                 Some('[') => {
                     for c in chars.by_ref() {
@@ -346,8 +309,6 @@ fn an_explicit_run_command_still_wins_in_the_first_pane() {
 
 #[test]
 fn an_agent_pane_is_a_shell_that_outlives_its_harness() {
-    // ⌥+; types the agent into a plain shell, not exec'd: when it exits
-    // the pane stays at a prompt that takes input.
     let sb = Sandbox::new(&[]);
     let quick = sb.bin.join("quick-agent");
     std::fs::write(&quick, "#!/bin/sh\necho QUICK-RAN\nexit 0\n").expect("stub");
@@ -362,8 +323,6 @@ fn an_agent_pane_is_a_shell_that_outlives_its_harness() {
     p.collect_until(Duration::from_secs(15), |raw| {
         screen_text(raw).contains("QUICK-RAN")
     });
-    // Under exec semantics the harness exiting would close the pane; a
-    // live prompt in the still-focused pane proves a shell owns it.
     p.send("echo SHELL-ALIVE-$((40+2))\n");
     p.collect_until(Duration::from_secs(15), |raw| {
         screen_text(raw).contains("SHELL-ALIVE-42")

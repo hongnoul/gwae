@@ -1,55 +1,21 @@
-//! Upgrade plans: what would upgrading take on this machine?
-
 use super::source::Source;
 use super::REPO;
 use std::path::{Path, PathBuf};
 
-// ---------------------------------------------------------------------------
-// What upgrading would take
-// ---------------------------------------------------------------------------
-
-/// The upgrade route for a given [`Source`].
-///
-/// The installer script is the primary route: `install.sh` on macOS and
-/// Linux, `install.ps1` on Windows. Homebrew stays supported on macOS.
-/// All are first-class: detection tells them apart via the install receipt,
-/// and each upgrades the way it was installed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Plan {
-    /// Re-run the installer into the directory this binary lives in.
-    /// The installer owns download, checksum, and atomic install, so
-    /// upgrading is deliberately the same code path as installing.
     Script { dir: PathBuf },
-    /// `brew upgrade gwae` (macOS).
     Brew,
-    /// `cargo install gwae --locked --force` (legacy).
     Cargo,
-    /// `cargo install --git ... gwae --locked --force` (legacy).
     CargoGit,
-    /// Someone else owns this file, or the route no longer ships. We print
-    /// the command *you* should run and touch nothing.
     Managed { how: &'static str },
-    /// We do not know, so we ask instead of acting.
     Ask,
 }
 
 impl Plan {
-    /// The commands this plan would run, as `(program, args)`.
-    ///
-    /// Empty for the plans gwae refuses to drive, which is what makes
-    /// "would this run something?" a single `is_empty()` at the call site
-    /// rather than a match that has to be kept in sync.
-    ///
-    /// Only [`Plan::Script`], [`Plan::Brew`], and the legacy cargo routes run
-    /// anything; everything else prints. `gwae upgrade` itself is check-only
-    /// and never executes even these: it prints the command for the user to run.
     pub fn commands(&self) -> Vec<(String, Vec<String>)> {
         match self {
             Plan::Script { dir } => {
-                // Piping the installer through the shell is exactly what the
-                // user did to get here, and it keeps checksum verification in
-                // one place. `GWAE_INSTALL_DIR` pins the destination so an
-                // upgrade cannot silently relocate the binary.
                 #[cfg(not(windows))]
                 {
                     let url =
@@ -106,8 +72,6 @@ impl Plan {
         }
     }
 
-    /// The one line shown before anything runs: what is about to happen, in
-    /// the words of the tool that will do it.
     pub fn describe(&self) -> String {
         match self {
             Plan::Script { dir } => {
@@ -124,12 +88,6 @@ impl Plan {
     }
 }
 
-/// Decide the upgrade route from the source. Pure.
-///
-/// The `Managed` arms are the installs owned by something that would be
-/// actively damaged by us writing over the file, so those turn into
-/// instructions rather than actions. Brew and the curl installer are both
-/// first-class: we own those files outright.
 pub fn plan(source: Source, exe: &Path) -> Plan {
     match source {
         Source::Script => Plan::Script {
@@ -156,32 +114,15 @@ pub fn plan(source: Source, exe: &Path) -> Plan {
     }
 }
 
-/// Minimal POSIX shell quoting for a path interpolated into `bash -c`.
-///
-/// Only ever applied to a directory *we* resolved from `current_exe`, but a
-/// path with a space in it is ordinary on macOS and would otherwise split the
-/// assignment into a command.
 #[cfg(not(windows))]
 fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
-// ---------------------------------------------------------------------------
-// Is there anything to upgrade to
-// ---------------------------------------------------------------------------
-
-/// A parsed `major.minor.patch`, ignoring any pre-release suffix.
-///
-/// Hand-rolled rather than pulling in `semver`: gwae's whole dependency list
-/// fits on a screen and stays there, and the comparison needed here is three
-/// integers.
 pub fn parse_version(s: &str) -> Option<(u64, u64, u64)> {
     let s = s.trim();
     let s = s.strip_prefix('v').unwrap_or(s);
-    // `gwae --version` prints "gwae 1.0.1"; accept that spelling too so the
-    // caller can hand us either.
     let s = s.rsplit(' ').next().unwrap_or(s);
-    // Drop `-rc.1` / `+build`.
     let core = s.split(['-', '+']).next().unwrap_or(s);
     let mut it = core.split('.');
     let major = it.next()?.parse().ok()?;
@@ -190,11 +131,6 @@ pub fn parse_version(s: &str) -> Option<(u64, u64, u64)> {
     Some((major, minor, patch))
 }
 
-/// Whether `latest` is strictly newer than `current`.
-///
-/// Unparseable input answers "no". A version string we cannot read is not
-/// evidence of a new release, and nagging someone to upgrade to a version
-/// that may not exist is worse than staying quiet.
 pub fn is_newer(current: &str, latest: &str) -> bool {
     match (parse_version(current), parse_version(latest)) {
         (Some(c), Some(l)) => l > c,
@@ -202,7 +138,6 @@ pub fn is_newer(current: &str, latest: &str) -> bool {
     }
 }
 
-/// Pull `1.0.2` out of `https://github.com/o/r/releases/tag/v1.0.2`.
 pub fn tag_from_url(url: &str) -> Option<String> {
     let tag = url.rsplit("/tag/").next()?;
     if tag == url {
@@ -220,7 +155,6 @@ mod tests {
     use crate::update::source::Source;
     use std::path::Path;
 
-    // Asserts unix facts (`sh` on PATH, `$HOME`, unix paths/quoting).
     #[cfg(unix)]
     #[test]
     fn the_script_plan_pins_the_install_dir_and_quotes_it() {
@@ -246,7 +180,6 @@ mod tests {
         assert!(is_newer("1.0.1", "v1.1.0"));
         assert!(!is_newer("1.0.1", "1.0.1"));
         assert!(!is_newer("2.0.0", "1.9.9"));
-        // A version we cannot read is never a reason to nag.
         assert!(!is_newer("1.0.1", "banana"));
         assert!(!is_newer("banana", "1.0.2"));
     }
@@ -264,8 +197,6 @@ mod tests {
             tag_from_url("https://github.com/hongnoul/gwae/releases/tag/v1.0.2").as_deref(),
             Some("1.0.2")
         );
-        // The bare /latest URL (no redirect followed) must not read as a
-        // version, or every offline machine would think 'latest' is a release.
         assert_eq!(
             tag_from_url("https://github.com/hongnoul/gwae/releases/latest"),
             None
@@ -278,7 +209,6 @@ mod tests {
         let n = notice("1.0.1", "1.0.2", &Plan::Brew);
         assert!(n.contains("1.0.2 is out"), "{n}");
         assert!(n.contains("brew upgrade gwae"), "{n}");
-        // Routes we drive ourselves point at the installer re-run, not a raw binary.
         let n = notice(
             "1.0.1",
             "1.0.2",

@@ -1,25 +1,8 @@
-//! Embedded install payloads: files that ship with the repo but must be
-//! available to an installed binary (brew, cargo) that has no `scripts/` on
-//! disk.
-//!
-//! `include_str!` makes version skew impossible: the installed artifact is
-//! always the one reviewed in the tree.
-
-/// The Ghostty Space focus-repair daemon source
-/// (`scripts/macos/gwae-focus-fix.swift`).
 pub const FOCUS_FIX_SWIFT: &str = include_str!("../../../../../scripts/macos/gwae-focus-fix.swift");
 
-/// The launchd plist template (`scripts/macos/com.gwae.focus-fix.plist`).
-///
-/// `$HOME` in `ProgramArguments` is a template hole: launchd does not
-/// expand it, so the installer renders the absolute binary path.
 pub const FOCUS_FIX_PLIST: &str =
     include_str!("../../../../../scripts/macos/com.gwae.focus-fix.plist");
 
-/// Render the plist for this machine: absolute binary path.
-///
-/// Takes the binary path explicitly rather than reading `$HOME` so tests
-/// can render into a temp dir.
 pub fn render_focus_plist(binary: &std::path::Path) -> String {
     FOCUS_FIX_PLIST.replace(
         "$HOME/.local/bin/gwae-focus-fix",
@@ -27,7 +10,6 @@ pub fn render_focus_plist(binary: &std::path::Path) -> String {
     )
 }
 
-/// Where the compiled daemon lives.
 pub fn focus_binary_path() -> Option<std::path::PathBuf> {
     let home = std::env::var_os("HOME")?;
     Some(std::path::PathBuf::from(home).join(".local/bin/gwae-focus-fix"))

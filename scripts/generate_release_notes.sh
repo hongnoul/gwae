@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Generate release notes for a tag: the matching CHANGELOG section when one
-# exists, else grouped commit subjects since the previous tag, ending with a
-# compare link.
 set -euo pipefail
 
 tag="${1:?usage: generate_release_notes.sh <tag>}"
@@ -12,7 +9,6 @@ prev=$(git describe --tags --abbrev=0 "${tag}^" 2>/dev/null || true)
 echo "## ${tag}"
 echo
 
-# Prefer the CHANGELOG section for this version (## [1.0.0] ... until next ##).
 version="${tag#v}"
 if [ -f CHANGELOG.md ]; then
   section=$(awk -v v="$version" '

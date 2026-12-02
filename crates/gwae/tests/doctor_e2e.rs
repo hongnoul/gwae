@@ -1,25 +1,12 @@
-//! `gwae doctor` must tell the user the truth about their config.
-//!
-//! A malformed config file is discarded silently at startup by design, with
-//! only a `tracing` warning that scrolls past (or never appears) before the
-//! alternate screen takes over. `doctor` is the one place a user can find
-//! out, so these tests run the real binary against real config files.
-
-// Unix-only end to end: every session here drives a real PTY running
-// `sh` syntax (and asserts with unix tooling); Windows has neither.
 #![cfg(unix)]
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// Run `gwae doctor` with `config_body` as the config file (or no file at
-/// all when `None`) and return its stdout.
 fn doctor(config_body: Option<&str>) -> String {
     doctor_with_agents(config_body, &[])
 }
 
 fn doctor_with_agents(config_body: Option<&str>, agents: &[&str]) -> String {
-    // Unique per case: these tests are threads of one process, so a shared
-    // directory would let cases clobber each other's config.
     static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
     let dir = std::env::temp_dir().join(format!(
         "gwae-doctor-e2e-{}-{}",
@@ -56,8 +43,6 @@ fn doctor_with_agents(config_body: Option<&str>, agents: &[&str]) -> String {
 
 #[test]
 fn retired_theme_keys_do_not_break_doctor() {
-    // Old configs name retired presets. They parse as "no overrides" (retro
-    // default), not fatal, and doctor must stay clean.
     for body in [
         "theme = \"nord\"\n",
         "theme = \"tokyonight-storm\"\n",
@@ -76,8 +61,6 @@ fn retired_theme_keys_do_not_break_doctor() {
 
 #[test]
 fn flags_a_config_file_that_is_being_ignored() {
-    // gwae discards an unparseable config wholesale, so every setting in it
-    // is silently inert. doctor must say so, and point at the syntax error.
     let out = doctor(Some("startup_panes = 2\nthis is not valid toml <<<\n"));
     assert!(
         out.contains("INVALID"),
@@ -102,7 +85,6 @@ fn a_valid_config_is_never_reported_as_a_problem() {
 
 #[test]
 fn doctor_has_no_agent_line() {
-    // The agent step is gone: `⌥+;` types the `agent` key or prompts for it.
     for body in ["agent = \"sh\"\n", "startup_panes = 1\n"] {
         let out = doctor(Some(body));
         assert!(!out.contains("agent:"), "got:\n{out}");
@@ -111,11 +93,6 @@ fn doctor_has_no_agent_line() {
 
 #[test]
 fn doctor_reports_whether_input_latency_is_tuned() {
-    // Latency settings are invisible until you notice typing feels sluggish,
-    // so doctor has to surface them alongside everything else it checks.
-    // `input_poll_ms` is retired as a recommendation: the event-driven loop
-    // wakes on keystrokes directly, so any configured value must read as
-    // tuned rather than pointing at a fix that no longer helps.
     let out = doctor(Some("input_poll_ms = 10\n"));
     assert!(out.contains("latency:"), "got:\n{out}");
     assert!(

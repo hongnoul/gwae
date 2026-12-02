@@ -1,5 +1,3 @@
-# Manual growth snapshot + geo check, committed back to the repo so
-# .astrophile/snapshots.jsonl remains an on-demand trend log.
 name: astrophile snapshot
 
 on:

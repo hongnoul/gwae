@@ -1,11 +1,8 @@
-//! Blank fixed-size grid used as a test double and during startup.
-
 use crate::{
     cell::Cell,
     grid::{Damage, Size, TermGrid},
 };
 
-/// A blank, fixed-size grid used as a test double and during startup.
 pub struct NullGrid {
     size: Size,
     cursor: (u16, u16),

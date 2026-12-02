@@ -1,13 +1,3 @@
-//! Drag-to-copy selection and text paste inside a PTY pane.
-//!
-//! gwae captures the mouse (for click-to-focus, and to forward events to a
-//! child that asked for mouse reporting), which takes native selection away
-//! from the host terminal. A left drag copies the selected text on release.
-//! Native clipboard helpers are preferred, with OSC 52 for remote terminals.
-//! The host terminal owns clipboard reads. Native paste (Cmd+V or the host's
-//! equivalent) arrives as text, encoded here for the child's bracketed-paste
-//! mode. gwae never reads the clipboard for paste itself.
-
 mod clipboard;
 mod paste;
 mod selection;

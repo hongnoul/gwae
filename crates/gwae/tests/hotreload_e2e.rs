@@ -1,36 +1,3 @@
-//! End-to-end: hot reload swaps gwae's code without disturbing the panes.
-//!
-//! These tests exist because the two things hot reload can get wrong are both
-//! invisible until they are catastrophic:
-//!
-//! 1. **Losing the session.** A reload that kills the panes is worse than the
-//!    restart it replaced, because it happens without being asked for.
-//! 2. **Leaking processes.** Signal handlers do not survive `execve`; they are
-//!    reset to `SIG_DFL`. A reloaded gwae that forgets to re-arm
-//!    `crate::reap` looks completely healthy and then orphans every pane's
-//!    background jobs the next time the terminal window is closed. Nothing on
-//!    screen would ever reveal it.
-//!
-//! So the tests below assert on the real process table around a real reload of
-//! a real rebuilt binary, in the same spirit as `teardown_e2e.rs`.
-//!
-//! Unix-only end to end: the harness signals with `kill(2)` and the reload
-//! path it exercises (`perform_reload`, fd handover) is `#[cfg(unix)]` too.
-//!
-//! ## The macOS trap these tests encode
-//!
-//! Replacing a Mach-O binary in place invalidates its code signature. The
-//! kernel does not fail the `execve` with an errno; it **SIGKILLs the process
-//! mid-exec**, after the old image is already gone. The session dies silently,
-//! with the only evidence in the kernel log:
-//!
-//! ```text
-//! AMFI: '/path/to/gwae' has no CMS blob?
-//! proc 1234: load code signature error 2 for file "gwae"
-//! ```
-//!
-//! That is why `reload::is_loadable` proves the new image runs in a throwaway
-//! child first, and why `a_broken_new_binary_is_refused` exists.
 #![cfg(unix)]
 
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
@@ -40,24 +7,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// A gwae running from a *copy* of the test binary, so a test can replace
-/// that copy underneath it without touching the build tree.
 struct Session {
     child: Box<dyn portable_pty::Child + Send + Sync>,
     _master: Box<dyn portable_pty::MasterPty + Send>,
     writer: Box<dyn Write + Send>,
     dir: PathBuf,
-    /// The binary this gwae is running from; replacing it triggers a reload.
     bin: PathBuf,
     output: Arc<Mutex<Vec<u8>>>,
 }
 
-/// Install `src` at `dst` the way a real upgrade does: write a new file, make
-/// it executable, re-sign it, then `rename` it into place.
-///
-/// The rename matters. Writing over the running file byte by byte can be
-/// observed half-done, and on macOS an unsigned or stale-signed image is
-/// SIGKILLed on exec rather than rejected cleanly.
 fn install_binary(src: &Path, dst: &Path) {
     let tmp = dst.with_extension("new");
     std::fs::copy(src, &tmp).expect("copy new binary");
@@ -67,8 +25,6 @@ fn install_binary(src: &Path, dst: &Path) {
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))
             .expect("chmod new binary");
     }
-    // Ad-hoc sign, as a locally built binary is. Without this the kernel
-    // kills the exec; see the module docs.
     #[cfg(target_os = "macos")]
     {
         let _ = std::process::Command::new("codesign")
@@ -80,7 +36,6 @@ fn install_binary(src: &Path, dst: &Path) {
 }
 
 impl Session {
-    /// Start gwae with hot reload enabled, running `pane_cmd` in its pane.
     fn start(pane_cmd: &str) -> Session {
         static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
@@ -91,9 +46,6 @@ impl Session {
         std::fs::create_dir_all(dir.join("gwae")).expect("temp config dir");
         std::fs::write(dir.join("gwae/gwae.toml"), "").expect("write config");
 
-        // Run from a copy: the test replaces this file, and the build tree's
-        // binary must never be touched. Named `gwae-bin` because `<dir>/gwae`
-        // is already the config directory.
         let bin = dir.join("gwae-bin");
         install_binary(Path::new(env!("CARGO_BIN_EXE_gwae")), &bin);
 
@@ -110,8 +62,6 @@ impl Session {
         cmd.env("TERM", "xterm-256color");
         cmd.env("SHELL", "/bin/sh");
         cmd.env("GWAE_DEV_RELOAD", "1");
-        // The ⌥+d project scan walks $HOME; point it at the temp tree so a
-        // test never depends on (or crawls) the developer's real home.
         cmd.env("HOME", &dir);
         cmd.arg("run");
         cmd.arg(pane_cmd);
@@ -150,12 +100,10 @@ impl Session {
         self.writer.flush().expect("flush");
     }
 
-    /// Replace the running binary, which is what triggers a hot reload.
     fn trigger_reload(&self) {
         install_binary(Path::new(env!("CARGO_BIN_EXE_gwae")), &self.bin);
     }
 
-    /// Replace the running binary with something that cannot be executed.
     fn install_broken_binary(&self) {
         let tmp = self.bin.with_extension("new");
         std::fs::write(&tmp, b"#!/nonexistent/interpreter\ngarbage\n").expect("write junk");
@@ -172,7 +120,6 @@ impl Session {
     }
 
     fn signal(&self, sig: libc::c_int) {
-        // Safety: `kill(2)` on a pid we spawned and still own.
         unsafe {
             libc::kill(self.pid() as libc::pid_t, sig);
         }
@@ -224,11 +171,6 @@ fn gone_within(needle: &str, how_long: Duration) -> bool {
     false
 }
 
-/// True while `pid` exists and is not a zombie.
-///
-/// A plain `kill(pid, 0)` is not enough: a child this process spawned but has
-/// not waited on lingers as a zombie and still answers signal 0, which would
-/// make a dead gwae look alive.
 fn alive(pid: u32) -> bool {
     let out = std::process::Command::new("ps")
         .args(["-o", "stat=", "-p", &pid.to_string()])
@@ -248,7 +190,6 @@ impl Drop for Reaper {
     }
 }
 
-/// The headline promise: new code, same panes.
 #[test]
 fn a_reload_swaps_the_binary_and_keeps_the_pane_running() {
     const MARKER: &str = "sleep 24801";
@@ -256,13 +197,10 @@ fn a_reload_swaps_the_binary_and_keeps_the_pane_running() {
 
     let mut s = Session::start("sh -i");
     let gwae_pid = s.pid();
-    // Something long-lived *inside* the pane, so "the pane survived" is a
-    // claim about a real process rather than about pixels.
     s.type_line(&format!("{MARKER} &"));
     wait_until_running(MARKER);
 
     s.trigger_reload();
-    // Settle window + exec + adopt.
     std::thread::sleep(Duration::from_secs(6));
 
     assert!(
@@ -276,36 +214,6 @@ fn a_reload_swaps_the_binary_and_keeps_the_pane_running() {
     );
 }
 
-/// A reloaded pane must actually *repaint*, not merely be poked.
-///
-/// Keeping the process alive is necessary but not sufficient, and this is the
-/// case that made the pane look black. Two facts combine:
-///
-/// * an adopted pane's grid starts **empty**, since grid contents are not
-///   carried across the exec, so the child must redraw everything; and
-/// * a real TUI does not redraw on request. ratatui's `Terminal::flush` diffs
-///   each frame against its *own* previous buffer, which still holds the
-///   pre-reload frame, and `autoresize` only force-clears when the area
-///   changed. Asked to repaint at an unchanged size it emits an empty diff and
-///   writes nothing, leaving gwae's blank grid blank.
-///
-/// So the probe here only paints when it observes the terminal size *change*,
-/// which is exactly the behaviour that defeats a naive nudge. Measured against
-/// a real ratatui program first: an unchanged-size nudge produced 25 bytes and
-/// no content, while an observable size change produced 92 bytes including the
-/// content. A `printf`-on-signal probe would pass either way and prove
-/// nothing, which is the trap this avoids.
-///
-/// Counting occurrences rather than looking for a one-shot marker keeps the
-/// test honest about *when* the paint happened: gwae legitimately sizes a pane
-/// during startup, so the claim is that a further paint happens after the
-/// reload.
-///
-/// The probe samples quickly and the assertion polls rather than sleeping a
-/// fixed span. Six of these tests reload real binaries in parallel, so a
-/// coarse sampling loop can sit through the whole grown-size window and miss
-/// it, which showed up as a 1-in-3 flake. The sampling interval is well under
-/// `REPAINT_SETTLE` (100ms) so the change cannot fall between two samples.
 #[test]
 fn a_reloaded_pane_actually_repaints_itself() {
     const MARK: &str = "RTPAINT24810";
@@ -313,9 +221,6 @@ fn a_reloaded_pane_actually_repaints_itself() {
     let script = std::env::temp_dir().join(format!("gwae-repaint-{}.sh", std::process::id()));
     std::fs::write(
         &script,
-        // Paint only on an observed size change, like ratatui's diff does.
-        // `sleep 0.02` keeps sampling far below the settle window; `stty`
-        // reads the size from the controlling terminal on every pass.
         format!(
             "#!/bin/sh\n\
              last=''\n\
@@ -338,8 +243,6 @@ fn a_reloaded_pane_actually_repaints_itself() {
     }
 
     let s = Session::start(&format!("sh {}", script.display()));
-    // Wait for the first paint rather than assuming one lands in a fixed
-    // window: under parallel load startup can take noticeably longer.
     let deadline = Instant::now() + Duration::from_secs(15);
     let mut before = 0;
     while Instant::now() < deadline {
@@ -357,9 +260,6 @@ fn a_reloaded_pane_actually_repaints_itself() {
     );
 
     s.trigger_reload();
-    // Poll for the repaint. The budget is generous because the reload itself
-    // (settle window, is_loadable check, exec, adopt) dominates it; the test
-    // returns as soon as the paint lands.
     let deadline = Instant::now() + Duration::from_secs(20);
     let mut after = before;
     while Instant::now() < deadline {
@@ -381,26 +281,17 @@ fn a_reloaded_pane_actually_repaints_itself() {
     );
 }
 
-/// A bounded tail of captured PTY output, for failure messages.
-///
-/// Counted in `char`s rather than bytes: the frame is full of box-drawing
-/// glyphs, and slicing at a byte offset inside one would panic and hide the
-/// real assertion failure.
 fn tail_of(screen: &str) -> String {
     let tail: Vec<char> = screen.chars().rev().take(1200).collect();
     tail.into_iter().rev().collect()
 }
 
-/// The dangerous one. Signal handlers are reset by `execve`, so a reloaded
-/// gwae that does not re-arm the reaper leaks every pane's detached jobs.
 #[test]
 fn teardown_still_reaps_detached_work_after_a_reload() {
     const MARKER: &str = "sleep 24802";
     let _reap = Reaper(MARKER);
 
     let mut s = Session::start("sh -i");
-    // `nohup ... &` deliberately escapes the pane's process group: exactly
-    // the case that survives a naive teardown.
     s.type_line(&format!("nohup {MARKER} >/dev/null 2>&1 &"));
     wait_until_running(MARKER);
 
@@ -411,8 +302,6 @@ fn teardown_still_reaps_detached_work_after_a_reload() {
         "precondition: the job should still be running after the reload"
     );
 
-    // Now the thing that must still work: a fatal signal to the *reloaded*
-    // image has to take the detached job with it.
     s.signal(libc::SIGTERM);
 
     assert!(
@@ -423,8 +312,6 @@ fn teardown_still_reaps_detached_work_after_a_reload() {
     );
 }
 
-/// SIGHUP is what a closed terminal window sends, so it is the likeliest way
-/// a reloaded session ends on a real machine.
 #[test]
 fn sighup_still_reaps_after_a_reload() {
     const MARKER: &str = "sleep 24803";
@@ -444,11 +331,6 @@ fn sighup_still_reaps_after_a_reload() {
     );
 }
 
-/// A binary that cannot be exec'd must not cost the user their session.
-///
-/// This is the macOS code-signature case in disguise: `is_loadable` runs the
-/// candidate first, so a bad image is reported instead of SIGKILLing us
-/// mid-`execve`.
 #[test]
 fn a_broken_new_binary_is_refused_and_the_session_survives() {
     const MARKER: &str = "sleep 24804";
@@ -471,10 +353,6 @@ fn a_broken_new_binary_is_refused_and_the_session_survives() {
         any_running(MARKER),
         "and the pane's work must be untouched by a refused reload"
     );
-    // The refusal must be recorded, not silent. The screen is deliberately
-    // clean (no toasts, and logs are routed off the TTY so they can never
-    // corrupt a frame), so the record lives in the session log:
-    // HOME is the sandbox, so the log is under its XDG default state dir.
     let log = s.dir.join(".local/state/gwae/gwae.log");
     let logged = std::fs::read_to_string(&log).unwrap_or_default();
     assert!(
@@ -484,13 +362,11 @@ fn a_broken_new_binary_is_refused_and_the_session_survives() {
     );
 }
 
-/// Reload must be opt-in: a normal session ignores a changed binary entirely.
 #[test]
 fn reload_does_nothing_unless_it_is_enabled() {
     const MARKER: &str = "sleep 24805";
     let _reap = Reaper(MARKER);
 
-    // Same setup, minus GWAE_DEV_RELOAD.
     let dir = std::env::temp_dir().join(format!("gwae-reload-off-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("gwae")).expect("config dir");
     std::fs::write(dir.join("gwae/gwae.toml"), "").expect("config");
@@ -532,7 +408,6 @@ fn reload_does_nothing_unless_it_is_enabled() {
     writer.flush().expect("flush");
     wait_until_running(MARKER);
 
-    // Replace the binary. With reload disabled this must be a non-event.
     install_binary(Path::new(env!("CARGO_BIN_EXE_gwae")), &bin);
     std::thread::sleep(Duration::from_secs(5));
 
@@ -547,12 +422,6 @@ fn reload_does_nothing_unless_it_is_enabled() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The layout itself must survive, not just one pane.
-///
-/// Every other test here uses a single pane, which would pass even if the
-/// handover dropped the tree entirely and started fresh with one pane. This
-/// one builds a real grid first, so "the session survived" means the
-/// *arrangement* survived too, and each pane still owns its own live child.
 #[test]
 fn a_multi_pane_layout_survives_a_reload() {
     const A: &str = "sleep 24806";
@@ -562,20 +431,8 @@ fn a_multi_pane_layout_survives_a_reload() {
 
     let mut s = Session::start("sh -i");
     let gwae_pid = s.pid();
-    // Mark pane 1, then open a second column and mark that one. Two distinct
-    // markers means the test can tell "both panes survived" from "one pane
-    // survived and the other was silently recreated".
-    //
-    // `nohup ... &` rather than a plain `&` in both panes, and that detail is
-    // the whole test. A plain background job dies with its shell when the PTY
-    // hangs up, so it disappears on SIGTERM whether or not the reaper knows
-    // about that pane — which makes the leak check pass even when adoption
-    // drops a pane entirely (confirmed by sabotage). A nohup'd job survives
-    // the hangup, so it is only reaped if that pane's pid was genuinely
-    // re-registered after the reload.
     s.type_line(&format!("nohup {A} >/dev/null 2>&1 &"));
     wait_until_running(A);
-    // ⌥+Enter: new column, which spawns a shell in it.
     s.writer.write_all(b"\x1b\r").expect("new column");
     s.writer.flush().expect("flush");
     std::thread::sleep(Duration::from_secs(3));
@@ -596,23 +453,13 @@ fn a_multi_pane_layout_survives_a_reload() {
         any_running(B)
     );
 
-    // And the grid must still be a grid. Two columns paint two vertical
-    // dividers' worth of chrome; a layout that reset to a single pane would
-    // not.
     let screen = s.screen();
     assert!(
         screen.contains('│'),
         "the reloaded screen should still be drawing pane chrome"
     );
 
-    // The decisive check: teardown still reaches *both* panes' detached work
-    // after the reload, so a multi-pane session cannot leak on exit.
     s.signal(libc::SIGTERM);
-    // Both waits are given their own full budget, and the results are
-    // collected before asserting. Writing this as `gone_within(A) &&
-    // gone_within(B)` short-circuits: when A is merely slow (six of these
-    // tests reload real binaries in parallel), B is never polled at all and
-    // the failure blames the wrong pane. Observed once as exactly that.
     let a_gone = gone_within(A, Duration::from_secs(15));
     let b_gone = gone_within(B, Duration::from_secs(15));
     assert!(
@@ -622,30 +469,16 @@ fn a_multi_pane_layout_survives_a_reload() {
     );
 }
 
-/// A `⌥+d` spawn-directory choice must outlive a reload.
-///
-/// The two features meet here: the picker's choice lives only in the running
-/// process, so without carrying it in the handover a reload would silently
-/// revert every future pane to the config's directory. Silent is the problem
-/// — the panes would still open, just in the wrong tree, which is exactly the
-/// papercut `⌥+d` exists to remove.
 #[test]
 fn a_picked_spawn_directory_survives_a_reload() {
     let mut s = Session::start("sh -i");
-    // A project the picker can discover by marker, under a parent name gwae
-    // could not have guessed.
     std::fs::create_dir_all(s.dir.join("wherever/picked-proj/.git")).expect("project");
 
-    // ⌥+d, filter to it, ⏎ to take it for this session.
     s.writer.write_all(b"\x1bd").expect("open picker");
     s.writer.flush().expect("flush");
     std::thread::sleep(Duration::from_secs(2));
-    // Typing before the candidate scan has painted can make the filter
-    // miss the list entirely, so wait until the picker has mounted and
-    // named the project the test just created.
     let deadline = Instant::now() + Duration::from_secs(8);
     while Instant::now() < deadline {
-        // Peek at PTY output without blocking the test's own sleep budget.
         std::thread::sleep(Duration::from_millis(200));
         let snap = s.screen();
         if snap.contains("picked-proj") {
@@ -655,7 +488,6 @@ fn a_picked_spawn_directory_survives_a_reload() {
     s.writer.write_all(b"picked").expect("filter");
     s.writer.flush().expect("flush");
     std::thread::sleep(Duration::from_millis(1500));
-    // Ensure the filter result still lists the project before choosing.
     let deadline2 = Instant::now() + Duration::from_secs(4);
     while Instant::now() < deadline2 {
         std::thread::sleep(Duration::from_millis(100));
@@ -670,10 +502,6 @@ fn a_picked_spawn_directory_survives_a_reload() {
     s.trigger_reload();
     std::thread::sleep(Duration::from_secs(6));
 
-    // A pane opened *after* the reload must still land in the picked
-    // directory. Asserted via the pane's own `pwd`, not the screen: a narrow
-    // column wraps a long path across cells and would make the check about
-    // rendering rather than about where the process actually is.
     s.writer.write_all(b"\x1b\r").expect("new column");
     s.writer.flush().expect("flush");
     std::thread::sleep(Duration::from_secs(3));
@@ -698,28 +526,13 @@ fn a_picked_spawn_directory_survives_a_reload() {
     );
 }
 
-/// An `⌥+;` agent pane must come through a reload as the *same live harness*.
-///
-/// This is the case the whole feature is for: the reason restarting hurts is
-/// that it kills agents mid-task. `agent` points at `cat` here, which
-/// is a stand-in with the two properties that matter — it is long-lived and
-/// it is identifiable in the process table.
-///
-/// The pane is a shell with the agent typed in, so the harness is a child of
-/// the pane's shell, not of gwae.
-///
-/// The guarantee is that the running harness is never interrupted.
 #[test]
 fn an_agent_pane_survives_a_reload_as_the_same_process() {
     let mut s = Session::start("sh -i");
     std::fs::write(s.dir.join("gwae/gwae.toml"), "agent = \"/bin/cat\"\n")
         .expect("config with an identifiable agent");
-    // The TUI picks config edits up on a poll, so give the reload a moment
-    // to land before the spawn key: otherwise the press resolves against
-    // the pre-edit config.
     std::thread::sleep(Duration::from_secs(2));
 
-    // ⌥+; opens a shell column with the configured agent typed in.
     s.writer.write_all(b"\x1b;").expect("spawn agent");
     s.writer.flush().expect("flush");
     std::thread::sleep(Duration::from_secs(4));
@@ -743,22 +556,8 @@ fn an_agent_pane_survives_a_reload_as_the_same_process() {
         "the agent must be the same process after the reload: killing and \
          restarting it would lose exactly the work this feature exists to keep"
     );
-
-    // Same pid is necessary but not sufficient on its own: a pane *dropped*
-    // during adoption leaves its harness running as an orphan, which looks
-    // identical in the process table while gwae is alive. Ownership is
-    // covered by `a_multi_pane_layout_survives_a_reload`, which drives
-    // teardown against nohup'd work in each pane; what this test adds is the
-    // agent-specific path — that `⌥+;` panes come through as the same live
-    // harness rather than being restarted.
-    //
-    // (The harness process is a poor teardown probe in its own right: `cat`
-    // reads its PTY, so it dies of EOF when gwae exits whether or not the
-    // reaper knew about it. That version of this check passed even with
-    // adoption disabled entirely.)
 }
 
-/// Every child of `parent`, for diagnosing a failed precondition.
 fn all_children(parent: u32) -> Vec<String> {
     let out = std::process::Command::new("ps")
         .args(["-Ao", "pid=,ppid=,command="])
@@ -771,7 +570,6 @@ fn all_children(parent: u32) -> Vec<String> {
         .collect()
 }
 
-/// pids of `cat` children of `parent`, i.e. the stand-in agent harnesses.
 fn agent_children(parent: u32) -> Vec<String> {
     let out = std::process::Command::new("ps")
         .args(["-Ao", "pid=,ppid=,command="])

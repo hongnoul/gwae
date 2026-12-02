@@ -1,6 +1,3 @@
-//! `gwae agent`: ask once for the command `⌥+;` should type, save it as the
-//! top-level `agent` key, and run it now.
-
 use std::io::{BufRead, Write};
 use std::path::Path;
 

@@ -1,16 +1,12 @@
-//! Focus navigation verbs: arrows across columns, strips, and rows.
-
 use crate::model::Layout;
 use crate::viewport::{follow_focus_scroll, Viewport};
 use crate::{FollowScroll, LayoutError, LayoutResult, RowId};
 
 impl Layout {
-    /// Number of columns in the focused row.
     pub(super) fn focused_col_count(&self) -> usize {
         self.focused_row().map(|r| r.columns.len()).unwrap_or(0)
     }
 
-    /// Absolute x-center of the focused column (for row-crossing navigation).
     pub(super) fn focused_x_center(&self, vw: u16) -> i32 {
         self.focused_range(vw)
             .map(|(s, e)| ((s + e) / 2) as i32)
@@ -34,8 +30,6 @@ impl Layout {
         }
     }
 
-    /// Clamp `focus.pane` into the currently focused column, so moving focus
-    /// into a shallower column never leaves a stale (out-of-range) pane index.
     pub(super) fn clamp_focus_pane(&mut self) {
         let max = self
             .focused_row()
@@ -45,11 +39,6 @@ impl Layout {
         self.focus.pane = self.focus.pane.min(max - 1);
     }
 
-    /// Point `focus.pane` at the focused column's remembered pane.
-    ///
-    /// Vertical focus is *per column*, not per strip: stepping sideways off a
-    /// stack and back returns to the pane you were on rather than the top of
-    /// the column.
     pub(super) fn restore_column_focus(&mut self) {
         self.focus.pane = self.column_focus(self.focus.row, self.focus.column);
         self.clamp_focus_pane();
@@ -137,9 +126,6 @@ impl Layout {
             return Ok(self.focused_scroll());
         };
         if ti >= self.rows.len() {
-            // niri-style dynamic strips: moving past the last strip creates a
-            // fresh empty one, but only when the current strip has something
-            // in it. That keeps a chain of empty strips from piling up.
             if self.row_is_empty(self.focus.row) {
                 return Ok(self.focused_scroll());
             }
@@ -147,10 +133,7 @@ impl Layout {
         }
         let target_id = self.rows[ti].id;
         let from = self.focus.row;
-        // Remember where we were on the source strip.
         self.remember_focus();
-        // Restore remembered focus for the target strip if we have one;
-        // otherwise fall back to the nearest column to the x-center heuristic.
         if let Some((col, pane)) = self.remembered_focus(target_id) {
             self.focus.row = target_id;
             self.focus.column = col;
@@ -163,8 +146,6 @@ impl Layout {
             self.focus.column = col;
             self.restore_column_focus();
         }
-        // Leaving an empty strip behind drops it, so only the strip you are
-        // standing on can ever be empty.
         if from != target_id && self.row_is_empty(from) {
             self.rows.retain(|r| r.id != from);
             self.gc_row_focus();
@@ -174,7 +155,6 @@ impl Layout {
         Ok(self.focused_scroll())
     }
 
-    /// A strip with no columns: nothing lives on it yet.
     pub fn row_is_empty(&self, row: RowId) -> bool {
         self.row(row).map(|r| r.columns.is_empty()).unwrap_or(true)
     }

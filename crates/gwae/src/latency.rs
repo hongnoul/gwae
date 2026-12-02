@@ -1,50 +1,20 @@
-//! Input-latency tuning across the three layers that actually matter.
-//!
-//! A keystroke's round trip is `OS -> terminal -> gwae -> pane -> echo
-//! back out`, so latency is not gwae's alone to fix: the OS key-repeat
-//! rate and the terminal's own input/paint delays dominate. This module
-//! probes all three, says what is suboptimal, and applies the fixes that are
-//! actually ours to apply.
-//!
-//! The split matters and is deliberate:
-//!
-//! - **gwae's own config** is ours to write, so `tune` fixes it directly.
-//! - **kitty and macOS** belong to the user. macOS settings are global to the
-//!   machine and need a logout; kitty's config is someone else's file. Those
-//!   are *reported with the exact command*, never silently applied.
-//!
-//! Values here are from the vendors' own documentation, checked against
-//! kitty 0.48.2 (`input_delay 3`, `repaint_delay 10`, `sync_to_monitor yes`)
-//! and stock macOS (`KeyRepeat 6`, `InitialKeyRepeat 25`).
-
 use std::path::{Path, PathBuf};
 
-/// How good a single setting currently is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
-    /// Already at (or better than) the value we would recommend.
     Optimal,
-    /// Usable, but leaving measurable latency on the table.
     Suboptimal,
-    /// Could not read it; say so rather than guess.
     Unknown,
 }
 
-/// One tunable knob on one layer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Setting {
-    /// Layer name, for grouping in output.
     pub layer: &'static str,
-    /// The key as the user would write it.
     pub key: &'static str,
-    /// What it is set to now, if we could read it.
     pub current: Option<String>,
-    /// What we recommend.
     pub want: &'static str,
     pub verdict: Verdict,
-    /// Why it matters, in one line the user can act on.
     pub why: &'static str,
-    /// The exact command to fix it, for settings we will not write ourselves.
     pub fix: Option<String>,
 }
 
@@ -54,8 +24,6 @@ impl Setting {
     }
 }
 
-/// Read a global macOS default as a number. `None` when the key is unset or
-/// the tool is unavailable, which is also the case on every other OS.
 #[cfg(target_os = "macos")]
 fn read_default(key: &str) -> Option<f64> {
     let out = std::process::Command::new("defaults")
@@ -73,25 +41,18 @@ fn read_default(_key: &str) -> Option<f64> {
     None
 }
 
-/// The kitty config file kitty itself would load.
 pub fn kitty_conf_path() -> Option<PathBuf> {
     crate::setup::setup_support::terminal::kitty_conf_path()
 }
 
-/// Read one `key value` setting out of a kitty config's text.
-///
-/// kitty's format is whitespace-separated, one per line, `#` comments. The
-/// last assignment wins, matching kitty's own precedence.
 pub fn kitty_setting(text: &str, key: &str) -> Option<String> {
     crate::setup::setup_support::kitty_conf::get(text, key)
 }
 
-/// True when we are actually running under kitty, so its advice is relevant.
 pub fn in_kitty() -> bool {
     crate::setup::setup_support::terminal::in_kitty()
 }
 
-/// Compare a numeric setting against a "lower is better" target.
 fn numeric_verdict(current: Option<f64>, want: f64) -> Verdict {
     match current {
         None => Verdict::Unknown,
@@ -110,18 +71,12 @@ fn fmt_num(v: Option<f64>) -> Option<String> {
     })
 }
 
-/// Probe the macOS key-repeat settings. Empty on other platforms.
-///
-/// These are the largest single win for held-key delete: stock macOS repeats
-/// at ~90ms/char, the fastest setting is ~15ms/char. No terminal or
-/// multiplexer setting can compensate for the OS not sending the keys.
 pub fn macos_settings() -> Vec<Setting> {
     if !cfg!(target_os = "macos") {
         return Vec::new();
     }
     let repeat = read_default("KeyRepeat");
     let initial = read_default("InitialKeyRepeat");
-    // ApplePressAndHoldEnabled is a bool-ish 0/1; unset behaves as enabled.
     let press_hold = read_default("ApplePressAndHoldEnabled");
     vec![
         Setting {
@@ -157,13 +112,6 @@ pub fn macos_settings() -> Vec<Setting> {
     ]
 }
 
-/// Probe kitty's latency-relevant settings. Empty when not under kitty.
-///
-/// `sync_to_monitor no` is normally a tearing tradeoff, but gwae emits
-/// synchronized-update markers (`ESC[?2026h/l`) around every frame, so the
-/// host applies each repaint atomically anyway. Under gwae you get the
-/// latency win without the tearing, which is why this is recommended here and
-/// might not be elsewhere.
 pub fn kitty_settings() -> Vec<Setting> {
     if !in_kitty() {
         return Vec::new();
@@ -176,7 +124,6 @@ pub fn kitty_settings() -> Vec<Setting> {
             .and_then(|v| v.parse().ok())
             .or(Some(dflt))
     };
-    // kitty 0.48 defaults, used when the key is absent from the file.
     let input_delay = num("input_delay", 3.0);
     let repaint_delay = num("repaint_delay", 10.0);
     let sync = kitty_setting(&text, "sync_to_monitor").unwrap_or_else(|| "yes".into());
@@ -216,16 +163,6 @@ pub fn kitty_settings() -> Vec<Setting> {
     ]
 }
 
-/// Probe gwae's own knob.
-///
-/// Retired as a latency setting: since the event-driven loop landed (input
-/// forwarder thread + single blocking channel wait), a keystroke wakes the
-/// loop immediately and `input_poll_ms` only paces periodic housekeeping
-/// (size re-check, note expiry, status flips). Reporting it as "leaving
-/// latency on the table" would tell users to tune a knob that no longer
-/// touches the input path, so the audit always calls it optimal. The key
-/// still parses and is still written by older configs; it just stopped
-/// being a recommendation.
 pub fn gwae_settings(input_poll_ms: u64) -> Vec<Setting> {
     vec![Setting {
         layer: "gwae",
@@ -238,7 +175,6 @@ pub fn gwae_settings(input_poll_ms: u64) -> Vec<Setting> {
     }]
 }
 
-/// Every layer, in round-trip order: OS first, then terminal, then us.
 pub fn audit(input_poll_ms: u64) -> Vec<Setting> {
     let mut v = macos_settings();
     v.extend(kitty_settings());
@@ -246,25 +182,18 @@ pub fn audit(input_poll_ms: u64) -> Vec<Setting> {
     v
 }
 
-/// The settings that are worth changing.
 pub fn pending(settings: &[Setting]) -> Vec<&Setting> {
     settings.iter().filter(|s| s.needs_work()).collect()
 }
 
-/// Settings gwae will write itself, versus ones only the user can apply.
-/// Splitting this out keeps the boundary explicit: we never reach into the
-/// user's global system settings or another program's config file.
 pub fn ours_and_theirs<'a>(pending: &[&'a Setting]) -> (Vec<&'a Setting>, Vec<&'a Setting>) {
     pending.iter().partition(|s| s.layer == "gwae")
 }
 
-/// Set `input_poll_ms` in a gwae config's text, preserving everything
-/// else, through the shared comment-preserving scalar rewrite.
 pub fn set_input_poll_text(text: &str, value: u64) -> String {
     crate::agent::set_scalar_text(text, "input_poll_ms", &value.to_string())
 }
 
-/// Persist `input_poll_ms` to the config file.
 pub fn save_input_poll(path: &Path, value: u64) -> std::io::Result<()> {
     let existing = std::fs::read_to_string(path).unwrap_or_default();
     let next = if existing.trim().is_empty() {
@@ -278,7 +207,6 @@ pub fn save_input_poll(path: &Path, value: u64) -> std::io::Result<()> {
     std::fs::write(path, next)
 }
 
-/// One-line summary for `doctor`.
 pub fn summary(settings: &[Setting]) -> String {
     let slow = pending(settings).len();
     if slow == 0 {
@@ -302,7 +230,6 @@ mod tests {
 
     #[test]
     fn commented_out_settings_are_not_read_as_active() {
-        // The common case of a user "trying" a setting by commenting it.
         let text = "#repaint_delay 1\n# input_delay 0\n";
         assert_eq!(kitty_setting(text, "repaint_delay"), None);
         assert_eq!(kitty_setting(text, "input_delay"), None);
@@ -328,7 +255,6 @@ mod tests {
 
     #[test]
     fn a_faster_than_recommended_value_is_still_optimal_not_wrong() {
-        // Someone who set repaint_delay 0 must not be told to raise it.
         assert_eq!(numeric_verdict(Some(0.0), 1.0), Verdict::Optimal);
         assert_eq!(numeric_verdict(Some(1.0), 1.0), Verdict::Optimal);
         assert_eq!(numeric_verdict(Some(10.0), 1.0), Verdict::Suboptimal);
@@ -337,10 +263,6 @@ mod tests {
 
     #[test]
     fn gwae_own_setting_is_retired_never_a_recommendation() {
-        // Since the event-driven loop, `input_poll_ms` paces timers only:
-        // keystrokes wake the loop directly. Whatever the value says, the
-        // audit must not tell the user to tune it for latency — a nag here
-        // would recommend a knob with no effect on the input path.
         for v in [0, 1, 2, 10, 50] {
             assert_eq!(gwae_settings(v)[0].verdict, Verdict::Optimal);
             assert!(gwae_settings(v)[0].fix.is_none());
@@ -349,8 +271,6 @@ mod tests {
 
     #[test]
     fn only_gwae_settings_are_ever_applied_automatically() {
-        // The safety boundary: we must never silently write a macOS global or
-        // another program's config file.
         let all = audit(2);
         let p = pending(&all);
         let (ours, theirs) = ours_and_theirs(&p);
@@ -362,7 +282,6 @@ mod tests {
             theirs.iter().all(|s| s.layer != "gwae"),
             "non-gwae settings must be left to the user"
         );
-        // And everything we will not apply still tells the user how to do it.
         for s in &theirs {
             assert!(s.fix.is_some(), "{} has no fix command", s.key);
         }
@@ -370,7 +289,6 @@ mod tests {
 
     #[test]
     fn every_setting_explains_itself() {
-        // A tuner that says "change this" without saying why is cargo cult.
         for s in audit(2) {
             assert!(!s.why.is_empty(), "{} has no rationale", s.key);
             assert!(!s.want.is_empty());
@@ -401,7 +319,6 @@ mod tests {
 
     #[test]
     fn the_value_written_is_an_integer_not_a_string() {
-        // `input_poll_ms = "1"` would fail to deserialize and be discarded.
         let after = set_input_poll_text("", 1);
         assert!(after.contains("input_poll_ms = 1"), "{after:?}");
         assert!(!after.contains("\"1\""), "{after:?}");
@@ -409,8 +326,6 @@ mod tests {
 
     #[test]
     fn kitty_advice_is_withheld_when_not_running_under_kitty() {
-        // Telling an Alacritty user to edit kitty.conf is noise, and worse,
-        // it implies gwae does not know what it is talking about.
         if !in_kitty() {
             assert!(kitty_settings().is_empty());
         }

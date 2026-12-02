@@ -1,11 +1,3 @@
-//! Narrow compatibility for private modes handled by the previous core.
-//!
-//! Plain DECSET/DECRST 47 is deliberately mapped to 1049: protecting the
-//! primary screen matters more than retaining the alternate buffer on reentry.
-//! This adopts 1049's clear/save/restore semantics, not exact historical 47
-//! semantics. Mode 9 maps to 1000 to preserve the facade's boolean mouse
-//! ownership, not to implement exact X10 event filtering.
-
 const MAX_CSI_BYTES: usize = 256;
 
 #[derive(Clone, Copy, Default)]
@@ -21,9 +13,6 @@ enum State {
     },
 }
 
-/// Streaming normalizer for the 7-bit CSI syntax used by child terminals.
-/// Other bytes, including UTF-8 and opaque control-string payloads, are kept.
-/// Oversized or non-plain CSI sequences pass through without translation.
 #[derive(Default)]
 pub(super) struct LegacyCsiNormalizer {
     state: State,
@@ -31,8 +20,6 @@ pub(super) struct LegacyCsiNormalizer {
 }
 
 impl LegacyCsiNormalizer {
-    /// Normalize a chunk, retaining at most 256 incomplete CSI body bytes.
-    /// Keep this instance across calls and feed every returned byte to the core.
     pub(super) fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
         let mut out = Vec::with_capacity(bytes.len() + self.pending.len());
         for &byte in bytes {
@@ -55,7 +42,6 @@ impl LegacyCsiNormalizer {
                             osc: false,
                             escape: false,
                         },
-                        // Executed/ignored controls do not finish an escape.
                         0x00..=0x17 | 0x19 | 0x1b | 0x1c..=0x1f | 0x7f => State::Escape,
                         _ => State::Ground,
                     };
@@ -119,7 +105,6 @@ impl LegacyCsiNormalizer {
             if i > 0 {
                 out.push(b';');
             }
-            // Ignore leading zeroes without integer parsing or overflow.
             let significant = param.iter().position(|b| *b != b'0').unwrap_or(param.len());
             out.extend_from_slice(match &param[significant..] {
                 b"47" => b"1049",
@@ -187,7 +172,6 @@ mod tests {
             b"\x1b]2;title\x1b[?47h\x07\x1b[?9h",
             b"\x1b]2;title\x1b[?47h\x07\x1b[?1000h",
         );
-        // BEL terminates OSC, but must not end DCS/APC/SOS/PM protection.
         for start in *b"P_^X" {
             let mut input = vec![0x1b, start];
             input.extend_from_slice(b"data\x07\x1b[?47h\x1b\\");
@@ -209,7 +193,6 @@ mod tests {
             expected.extend_from_slice(b"\x1b[?1000h");
             assert_stream(&input, &expected);
         }
-        // Controls within a CSI are preserved in order, without translation.
         assert_stream(b"\x1b[?4\x079h\x1b[?9h", b"\x1b[?4\x079h\x1b[?1000h");
         assert_stream(b"\x1b\x07[?47h", b"\x1b\x07[?1049h");
     }

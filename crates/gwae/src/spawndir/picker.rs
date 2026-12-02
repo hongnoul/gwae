@@ -1,22 +1,14 @@
-//! Picker candidates: ranked directories for the spawn picker.
-
 use super::path::{expand, MAX_DEPTH, MAX_SCAN};
 use super::scan::{scan, scan_directories, search_roots, zoxide_dirs, ZOXIDE_LIMIT};
 use std::path::{Path, PathBuf};
 
-/// A directory offered by the `⌥+d` picker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate {
-    /// Absolute path, used verbatim as the spawn directory.
     pub path: PathBuf,
-    /// Short label (`~/git/gwae`), so the picker fits in a narrow panel.
     pub label: String,
-    /// Why it is on the list (`current`, `recent`, `project`), shown dimmed.
-    /// `directory` entries are searchable but hidden until a query is typed.
     pub origin: &'static str,
 }
 
-/// Shorten an absolute path for display by re-introducing `~`.
 pub fn tilde(p: &Path) -> String {
     let s = p.to_string_lossy().to_string();
     let home = crate::config::home_dir()
@@ -31,13 +23,6 @@ pub fn tilde(p: &Path) -> String {
     if let Some(rest) = s.strip_prefix(&format!("{home}/")) {
         return format!("~/{rest}");
     }
-    // On macOS /var is a symlink to /private/var, and $TMPDIR lives under
-    // /var/folders/...  `candidates` canonicalizes each found path to
-    // /private/var/..., while HOME stays /var/... — so the prefix above
-    // misses and the label would be an absolute path. Handle that once by
-    // canonicalizing only HOME (one stat, not one per candidate per frame),
-    // and for the synthetic /var case where canonicalize can't reach a
-    // nonexistent temp tempdir, fall back to prefix rewriting.
     if let Ok(home_canon) = PathBuf::from(&home).canonicalize() {
         let hc = home_canon.to_string_lossy().to_string();
         if s == hc {
@@ -46,7 +31,6 @@ pub fn tilde(p: &Path) -> String {
         if let Some(rest) = s.strip_prefix(&format!("{hc}/")) {
             return format!("~/{rest}");
         }
-        // And the reverse: HOME is already /private/var but p is still /var.
         if home.starts_with("/private/var") && s.starts_with("/var/") {
             let alt = format!("/var{}", &home[8..]);
             if s == alt {
@@ -57,8 +41,6 @@ pub fn tilde(p: &Path) -> String {
             }
         }
     } else if home.starts_with("/var/folders/") && s.starts_with("/private/var/folders/") {
-        // HOME is a temp dir that doesn't exist yet (test setup race) or a
-        // synthetic path where canonicalize failed; still alias /var ↔ /private/var.
         let alt_home = format!("/private{home}");
         if s == alt_home {
             return "~".into();
@@ -70,19 +52,6 @@ pub fn tilde(p: &Path) -> String {
     s
 }
 
-/// Everything the picker can offer, best-first and de-duplicated.
-///
-/// Order is deliberate, most-likely first: what you are using now, what you
-/// configured, your pins, the directories zoxide says you actually visit,
-/// then every project found under the search roots, then the roots and
-/// `$HOME` as an escape hatch. Other directories are included for name search
-/// only, so `current` still leads and `⌥+d ↵` remains a no-op.
-///
-/// Nothing here is keyed off a directory *name*, which is the point: the
-/// same code finds `~/git/gwae`, `~/Documents/work/thing`, and `/srv/app`
-/// without knowing anything about the machine it is running on.
-/// Candidate directories for the spawn picker: the session dir, the cwd,
-/// the configured `agent_dir`, pins, recency, and the project scan.
 pub fn candidates(
     current: Option<&Path>,
     cfg_dir: &str,
@@ -114,53 +83,33 @@ pub fn candidates(
     if let Ok(cwd) = std::env::current_dir() {
         push(&mut out, &mut seen, cwd, "cwd");
     }
-    // The configured spawn dir, so the picker explains which config line
-    // contributed the entry.
     if !cfg_dir.trim().is_empty() {
         push(&mut out, &mut seen, expand(cfg_dir), "config");
     }
     for pin in pins {
         push(&mut out, &mut seen, expand(pin), "pinned");
     }
-    // Places this user demonstrably works in. Ahead of the scan because
-    // frecency beats alphabetical: zoxide knows which repo you opened an
-    // hour ago, and reaches trees outside $HOME entirely.
     for d in zoxide_dirs(ZOXIDE_LIMIT) {
         push(&mut out, &mut seen, d, "recent");
     }
-    // Search near this session first, including when --dir or a harness puts
-    // it outside HOME/configured roots or deeper than the home scan can reach.
-    // Snapshot these explicit/recent places before adding global suggestions.
     let mut directory_roots: Vec<PathBuf> = out.iter().map(|c| c.path.clone()).collect();
     let search_roots = search_roots(roots);
     directory_roots.extend(search_roots.iter().cloned());
-    // Then everything that looks like a project under the search roots,
-    // found by marker rather than by directory name.
     for p in scan(&search_roots, MAX_DEPTH, MAX_SCAN) {
         push(&mut out, &mut seen, p, "project");
     }
-    // The roots themselves, and $HOME, as the always-available escape hatch
-    // for a directory that is not a project at all.
     for r in search_roots {
         push(&mut out, &mut seen, r, "root");
     }
     if let Some(home) = crate::config::home_dir() {
         push(&mut out, &mut seen, home, "home");
     }
-    // Rebuilt on every picker open, not cached for the session: a running
-    // agent can scaffold a directory without initializing any VCS marker.
-    // Keep these after suggestions so dedup preserves their stronger origins.
     for p in scan_directories(&directory_roots, MAX_DEPTH, MAX_SCAN) {
         push(&mut out, &mut seen, p, "directory");
     }
     out
 }
 
-/// Filter candidates by a typed query: a subsequence match on the label,
-/// case-insensitive, like every fuzzy finder. Exact substring matches sort
-/// first so typing a full repo name lands on it rather than on a longer path
-/// that merely contains the letters. With no query, show only the curated
-/// project/current/config/history suggestions, not every ordinary directory.
 pub fn filter(cands: &[Candidate], query: &str) -> Vec<Candidate> {
     let q = query.trim().to_ascii_lowercase();
     if q.is_empty() {
@@ -184,7 +133,6 @@ pub fn filter(cands: &[Candidate], query: &str) -> Vec<Candidate> {
     exact
 }
 
-/// Whether every char of `needle` appears in `hay`, in order.
 fn subsequence(hay: &str, needle: &str) -> bool {
     let mut it = hay.chars();
     needle.chars().all(|c| it.any(|h| h == c))
@@ -200,7 +148,6 @@ mod tests {
         let c = candidates(Some(&tmp), "", &[], &["/no/such/root".into()]);
         assert_eq!(c[0].origin, "current");
         assert_eq!(c[0].path, tmp.canonicalize().unwrap_or(tmp));
-        // No duplicates, whatever the sources overlap on.
         let mut seen = std::collections::HashSet::new();
         for x in &c {
             assert!(seen.insert(x.path.clone()), "duplicate {:?}", x.path);
@@ -233,7 +180,6 @@ mod tests {
             &[],
             &["/no/such/root".into()],
         );
-        // current first, then the configured dir
         assert_eq!(c[0].origin, "current");
         let labels: Vec<&str> = c.iter().map(|x| x.origin).collect();
         assert!(labels.contains(&"config"));

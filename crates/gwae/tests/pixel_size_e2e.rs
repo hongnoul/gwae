@@ -1,11 +1,3 @@
-//! Real-executable pixel geometry and terminal-query regression tests.
-//!
-//! The outer portable_pty supplies the host's actual TIOCGWINSZ metrics. A
-//! guarded invocation of this test executable is the inner application: its
-//! first terminal operation records ioctl geometry, then it issues queries
-//! and logs the bytes actually returned on its own stdin. No Python, GUI,
-//! mocked layout, injected resize events, or fabricated terminal replies.
-//! Set GWAE_E2E_BIN to replay against a release or pre-fix executable.
 #![cfg(unix)]
 
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
@@ -23,9 +15,6 @@ const HOST: PtySize = PtySize {
     pixel_width: 960,
     pixel_height: 480,
 };
-/// Wall-clock budget for a real PTY exchange. Shared CI runners are far
-/// slower than a developer machine (a reload re-execs a freshly installed
-/// binary), so the budget is widened there rather than left as a flake.
 fn timeout() -> Duration {
     if std::env::var_os("CI").is_some() {
         Duration::from_secs(60)
@@ -35,8 +24,6 @@ fn timeout() -> Duration {
 }
 
 fn ioctl_size() -> PtySize {
-    // SAFETY: winsize is a plain C structure and ioctl writes through its
-    // valid pointer. The guarded helper runs with stdin attached to its PTY.
     let mut size: libc::winsize = unsafe { std::mem::zeroed() };
     assert_eq!(
         unsafe { libc::ioctl(libc::STDIN_FILENO, libc::TIOCGWINSZ, &mut size) },
@@ -61,10 +48,6 @@ fn dimensions(size: PtySize) -> String {
 
 fn inner(host: PtySize, divisor: u16) -> PtySize {
     let rows = host.rows - 2;
-    // fc08d63: the grid is the guaranteed-visible width, a function of the
-    // column width alone: floor of the twelfths ratio minus both frame cells
-    // (own left inset plus the shared/pulled-in right frame). The old
-    // ceil-minus-one sizing wrapped one cell past the paintable rect.
     let cols = host.cols / divisor - 2;
     PtySize {
         rows,
@@ -83,8 +66,6 @@ fn record(log: &mut File, line: &str) {
     log.flush().expect("flush child observation");
 }
 
-/// Read actual terminal responses, including any unexpected extra bytes.
-/// A quiet interval after the requested replies detects duplicated responses.
 fn read_replies(expected_frames: usize) -> Vec<u8> {
     let deadline = Instant::now() + Duration::from_secs(3);
     let mut bytes = Vec::new();
@@ -99,7 +80,6 @@ fn read_replies(expected_frames: usize) -> Vec<u8> {
             events: libc::POLLIN,
             revents: 0,
         };
-        // SAFETY: poll receives one initialized, valid pollfd.
         let ready = unsafe { libc::poll(&mut fd, 1, 20) };
         if ready < 0 {
             let error = std::io::Error::last_os_error();
@@ -130,8 +110,6 @@ fn pixel_size_helper() {
     if std::env::var_os("GWAE_PIXEL_HELPER").as_deref() != Some(std::ffi::OsStr::new("1")) {
         return;
     }
-    // No raw-mode setup, query, sleep, or startup synchronization before this
-    // observation. A later corrected geometry cannot replace the START record.
     let initial = ioctl_size();
     let dir = PathBuf::from(std::env::var_os("GWAE_PIXEL_DIR").expect("helper directory"));
     let pane = std::env::var("GWAE_PANE").expect("inner pane identity");
@@ -146,8 +124,6 @@ fn pixel_size_helper() {
     record(&mut log, "READY");
     let mut previous_size = initial;
     let mut previous_command = String::new();
-    // A hard deadline also prevents an orphan helper from surviving a failed
-    // outer test indefinitely. Parent Drop explicitly requests normal exit.
     let deadline = Instant::now() + Duration::from_secs(90);
     while Instant::now() < deadline && !dir.join("stop").exists() {
         let size = ioctl_size();
@@ -197,8 +173,6 @@ fn pixel_size_helper() {
                 };
                 let mut stdout = std::io::stdout().lock();
                 if *mode == "fragmented" {
-                    // Separate writes, each flushed and spaced across multiple
-                    // renderer ticks, exercise streaming parser state.
                     for byte in query {
                         stdout.write_all(&[*byte]).expect("fragmented query");
                         stdout.flush().expect("flush query fragment");
@@ -240,13 +214,9 @@ struct Session {
     sequence: usize,
     panes: usize,
     reload_binary: Option<(PathBuf, PathBuf)>,
-    /// Graphics acceptance retains every host byte, including startup. Pixel
-    /// tests keep their existing bounded diagnostic tail and behavior.
     capture_all: bool,
 }
 
-/// Replace only a test-owned executable, never the selected installed/build
-/// binary. Atomic replacement and ad-hoc signing match hotreload_e2e.rs.
 fn install_binary(source: &Path, destination: &Path) {
     let temporary = destination.with_extension("new");
     std::fs::copy(source, &temporary).expect("copy executable for real hot reload");
@@ -297,8 +267,6 @@ impl Session {
             ),
         )
         .expect("write isolated config");
-        // All panes run the same guarded Rust helper, including unfocused
-        // startup panes that normally execute $SHELL without arguments.
         let helper = dir.join("pixel-helper.sh");
         std::fs::write(
             &helper,
@@ -489,8 +457,6 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        // Let all helpers leave normally before killing gwae, even when an
-        // assertion unwinds. SIGKILL of the host alone could orphan children.
         let _ = std::fs::write(self.dir.join("stop"), "stop\n");
         let deadline = Instant::now() + Duration::from_secs(4);
         while Instant::now() < deadline {
@@ -512,8 +478,6 @@ impl Drop for Session {
 fn initial_child_ioctl_and_fragmented_coalesced_queries_match_pane_pixels() {
     let mut session = Session::start(HOST, 1);
     let size = inner(HOST, 4);
-    // Concrete non-square cell metrics catch width/height transposition and
-    // accidentally returning the full host's dimensions.
     assert_eq!(dimensions(size), "28 28 224 448");
     for mode in ["pixels", "fragmented", "coalesced", "status"] {
         session.query(0, mode, size);
@@ -524,16 +488,12 @@ fn initial_child_ioctl_and_fragmented_coalesced_queries_match_pane_pixels() {
 fn host_resize_and_pixel_only_font_change_update_ioctl_and_query_replies() {
     let mut session = Session::start(HOST, 1);
     for host in [
-        // Non-integral host padding must be floored per cell, not scaled as
-        // a floating fraction of the whole host window.
         PtySize {
             rows: 36,
             cols: 144,
             pixel_width: 1303,
             pixel_height: 619,
         },
-        // The same rows and columns with a different font is still a resize
-        // of the child pixel area, even if crossterm coalesces cell events.
         PtySize {
             rows: 36,
             cols: 144,
@@ -558,8 +518,6 @@ fn host_resize_and_pixel_only_font_change_update_ioctl_and_query_replies() {
 #[test]
 fn differently_sized_panes_receive_only_their_own_query_responses() {
     let mut session = Session::start(HOST, 2);
-    // Keep pane 0 focused and make it wider than unfocused pane 1. Both
-    // independently emit queries, so routing everything to focus cannot pass.
     session.keys(b"\x1br");
     session.wait_size(0, inner(HOST, 3));
     for _ in 0..3 {
@@ -586,8 +544,6 @@ fn newly_spawned_pane_first_ioctl_uses_current_host_pixels() {
     let size = inner(host, 4);
     session.wait_size(0, size);
     session.query(0, "coalesced", size);
-    // Real Alt+Enter opens a shell column through sync_panes, rather than
-    // exercising the initial startup-panes loop again.
     session.panes = 2;
     session.keys(b"\x1b\r");
     let start = session.wait_line(1, "START ");
@@ -605,19 +561,9 @@ fn hot_reload_inherits_live_pty_and_preserves_pixel_query_parity() {
     let helper_pid = session.wait_line(0, "PID ");
     let helper_pid = helper_pid.strip_prefix("PID ").unwrap();
     let host_pid = session.child.process_id().expect("gwae pid");
-    // Reload reconstructs the emulator at 1;1, but keeps the child/PTY.
-    // A deliberately non-default cursor gives observable evidence that the
-    // new image adopted the PTY, rather than merely waiting after a copy.
     session.query(0, "status", size);
     let (source, destination) = session.reload_binary.as_ref().unwrap();
     install_binary(source, destination);
-    // The adoption repaint is an observable size change now: the new image
-    // grows every adopted pane by one row, lets the child see it, and then
-    // restores the true size (no bytes are written to the child; Ctrl-L was
-    // input and wrong). The helper records both transitions, and that pair is
-    // the evidence a real adoption nudged this pane. Pixel metrics are not
-    // asserted on the grown row: an adopted pane's pixels start zeroed and are
-    // refreshed by the sizing pass only after the nudge resolves.
     session.wait_line(0, &format!("SIZE {} {} ", size.rows + 1, size.cols));
     session.wait_size(0, size);
     eprintln!("observed real adoption repaint nudge: grow one row, restore");
@@ -638,8 +584,6 @@ fn hot_reload_inherits_live_pty_and_preserves_pixel_query_parity() {
             eprintln!("observed reconstructed emulator after reload: {line}");
             break;
         }
-        // A probe in flight during the exec can be lost outright, leaving an
-        // empty reply; before the swap the old emulator still answers 3;7.
         assert!(
             reply == hex(b"\x1b[3;7R") || reply.is_empty(),
             "unexpected transition response: {line}"
@@ -658,8 +602,6 @@ fn hot_reload_inherits_live_pty_and_preserves_pixel_query_parity() {
         "reload must not restart the helper"
     );
     session.query(0, "coalesced", size);
-    // Both pixel-only and cell-count changes now exercise PaneIo::Inherited,
-    // not the Owned master used before exec. Every query records a fresh ioctl.
     for host in [
         PtySize {
             pixel_width: 1200,
@@ -683,9 +625,6 @@ fn hot_reload_inherits_live_pty_and_preserves_pixel_query_parity() {
     }
 }
 
-// The graphics tests below use only bytes written by the real child and real
-// gwae executable. The outer PTY deliberately does not answer graphics packets.
-// Quiet host uploads therefore cannot hide accidental response-routing loops.
 #[derive(Debug, Clone)]
 struct HostGraphicsApc {
     control: String,
@@ -711,7 +650,7 @@ fn host_graphics_apcs(bytes: &[u8]) -> Vec<HostGraphicsApc> {
     while let Some(start) = rest.windows(3).position(|w| w == b"\x1b_G") {
         rest = &rest[start + 3..];
         let Some(end) = rest.windows(2).position(|w| w == b"\x1b\\") else {
-            break; // The PTY reader may have only received a packet prefix.
+            break;
         };
         let packet = &rest[..end];
         let split = packet
@@ -776,9 +715,6 @@ fn assert_canonical_host_graphics(apcs: &[HostGraphicsApc]) {
                     format!("a=T,U=1,p=1,i={id},f=32,s=8,v=16,c=1,r=1,o=z,q=2,m=0"),
                     "only canonical owned virtual uploads may reach the host"
                 );
-                // `o=z` payloads are zlib streams that must inflate to the
-                // exact declared raster, so the host sees the same pixels for
-                // far fewer bytes on the wire.
                 let raw = decode_host_base64(&apc.payload);
                 assert!(
                     raw.len() < 8 * 16 * 4,
@@ -889,8 +825,6 @@ fn image_color(id: u32) -> gwae_term::CColor {
     gwae_term::CColor::Rgb((id >> 16) as u8, (id >> 8) as u8, id as u8)
 }
 
-/// The exact RGBA bytes the host was given, inflating the `o=z` zlib payloads
-/// that keep image uploads small.
 fn host_upload_pixels(apc: &HostGraphicsApc) -> Vec<u8> {
     let raw = decode_host_base64(&apc.payload);
     if apc.field("o") == Some("z") {
@@ -985,8 +919,6 @@ fn graphics_two_real_panes_own_same_client_id_and_survive_sibling_deletion() {
     let right_size = inner(HOST, 4);
     session.wait_size(0, left_size);
     assert_ne!(left_size.cols, right_size.cols);
-    // Concurrent child requests both use i=1. Different geometry replies make
-    // cross-routing or replying only to the focused pane immediately visible.
     let left = session.request(0, "graphics-red");
     let right = session.request(1, "graphics-green");
     let left_reply = format!(
@@ -1030,7 +962,6 @@ fn graphics_two_real_panes_own_same_client_id_and_survive_sibling_deletion() {
         apcs.iter()
             .any(|a| a.field("a") == Some("d") && a.id() == red)
     });
-    // The sibling source must still be usable, not merely a stale host texture.
     session.graphics_query(1, "graphics-redisplay", right_size, right_reply.as_bytes());
     session.collect_host_for(Duration::from_millis(250));
     let after = host_graphics_apcs(&session.output);

@@ -1,11 +1,8 @@
-//! Alacritty-backed `TermGrid` with primary-screen reflow and scrollback.
-
 use super::compat;
 use crate::{
     cell::{CColor, Cell, Style, NO_COMBINING},
     grid::{Damage, Size, TermGrid},
 };
-// --- Reflowing Alacritty-backed grid ---
 
 use alacritty_terminal::{
     event::{Event, EventListener, WindowSize},
@@ -33,9 +30,6 @@ impl Dimensions for Size {
     }
 }
 
-/// Keep titles and parser-generated replies in one queue so deferred size
-/// callbacks cannot overtake immediate PTY writes. Clipboard access and graphics
-/// passthrough remain the host's responsibility.
 struct GridListener(mpsc::Sender<Event>);
 
 impl EventListener for GridListener {
@@ -51,9 +45,6 @@ impl EventListener for GridListener {
     }
 }
 
-/// vte's ANSI handler supports window queries 14 and 18, but not 16. Use
-/// its VT parser for this one extension too, so control-string payloads,
-/// cancellations and partial sequences are never mistaken for queries.
 #[derive(Default)]
 struct CellSizeQuery(bool, bool);
 
@@ -123,9 +114,6 @@ fn map_cell(c: &alacritty_terminal::term::cell::Cell) -> Cell {
     }
 }
 
-/// A terminal grid with primary-screen reflow and 10,000 rows of scrollback.
-/// Full-screen applications retain the standard non-reflowing alternate screen
-/// and redraw for the new PTY dimensions on SIGWINCH.
 pub struct TerminalGrid {
     term: Term<GridListener>,
     parser: Processor,
@@ -140,7 +128,6 @@ pub struct TerminalGrid {
     size: Size,
 }
 
-/// Source-compatible name for callers of the original facade implementation.
 pub type Vt100Grid = TerminalGrid;
 
 impl TerminalGrid {
@@ -162,25 +149,19 @@ impl TerminalGrid {
         }
     }
 
-    /// Set measured cell dimensions in pixels. Zero means unknown (the default).
-    /// Measurements are retained across grid resizes.
     pub fn set_cell_size(&mut self, width: u16, height: u16) {
         self.cell_width = width;
         self.cell_height = height;
     }
 
-    /// Drain parser-generated replies, in query order, for writing to the child PTY.
     pub fn take_pty_replies(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.pty_replies)
     }
 
-    /// Changes on alternate-screen commands or RIS, even when two such
-    /// commands arrive in one read and the final screen mode is unchanged.
     pub fn screen_epoch(&self) -> u64 {
         self.screen_epoch
     }
 
-    /// Absolute graphics cursor advance, independent of DEC origin mode.
     pub fn set_graphics_cursor(&mut self, row: u16, col: u16) {
         let row = row.min(self.size.rows.saturating_sub(1));
         let col = col.min(self.size.cols.saturating_sub(1));
@@ -191,8 +172,6 @@ impl TerminalGrid {
     }
 
     fn window_size(&self) -> WindowSize {
-        // Alacritty's pixel-size callback multiplies u16 values. Clamp each
-        // measurement before invoking it, and recompute after every resize.
         WindowSize {
             num_lines: self.size.rows,
             num_cols: self.size.cols,
@@ -219,33 +198,25 @@ impl TerminalGrid {
 
     fn feed_core(&mut self, bytes: &[u8]) {
         self.parser.advance(&mut self.term, bytes);
-        // The compositor owns synchronized host frames. Flush child frames
-        // before emitting extension replies so earlier core replies stay first.
         self.parser.stop_sync(&mut self.term);
         self.process_events();
     }
 
     fn nonzero_size(size: Size) -> Size {
-        // A wide glyph needs two columns. Reflowing it into a one-column
-        // Alacritty grid cannot make progress, so retain a safe logical size
-        // even if the host can show only a clipped sliver of the pane.
         Size {
             cols: size.cols.max(2),
             rows: size.rows.max(1),
         }
     }
 
-    /// Full-screen apps own their scrolling instead of using our history.
     pub fn alternate_screen(&self) -> bool {
         self.term.mode().contains(TermMode::ALT_SCREEN)
     }
 
-    /// True when the child asked for any xterm mouse reporting mode.
     pub fn wants_mouse(&self) -> bool {
         self.term.mode().intersects(TermMode::MOUSE_MODE)
     }
 
-    /// True when the child enabled bracketed paste (`DECSET 2004`).
     pub fn wants_bracketed_paste(&self) -> bool {
         self.term.mode().contains(TermMode::BRACKETED_PASTE)
     }
@@ -254,12 +225,8 @@ impl TerminalGrid {
         self.term.grid().display_offset()
     }
 
-    /// Scroll by rows (positive = into history), clamping only at history bounds.
-    /// Unlike the old parser, deep scrollback is safe beyond one screenful.
     pub fn scroll_by(&mut self, delta: i32) -> bool {
         let before = self.scrollback_offset();
-        // The core adds delta in i32 before clamping. Bound the request first
-        // so even an extreme jump cannot overflow when already in history.
         let remaining = self.term.grid().history_size() - before;
         let delta = delta.clamp(-(before as i32), remaining as i32);
         self.term.scroll_display(Scroll::Delta(delta));
@@ -282,15 +249,8 @@ impl TermGrid for TerminalGrid {
         let size = Self::nonzero_size(size);
         let history_before = self.term.grid().history_size();
         let reflow = size.cols != self.size.cols && !self.alternate_screen();
-        // Resize the retained grid itself, including history and the inactive
-        // primary screen. Replaying output would lose cursor edits and modes.
         self.term.resize(size);
         if reflow {
-            // The core anchors the bottom of the grid, even when the rows below
-            // the cursor are unused. Don't hide newly wrapped text in history
-            // while there's room to show it. Drop only default rows below the
-            // cursor, then grow back to pull that text into the viewport. Work
-            // on the active grid so the alternate screen isn't resized twice.
             let grid = self.term.grid_mut();
             let added_history = grid.history_size().saturating_sub(history_before);
             let blank = alacritty_terminal::term::cell::Cell::default();
@@ -329,7 +289,6 @@ impl TermGrid for TerminalGrid {
             }
             remaining = &remaining[consumed..];
         }
-        // The renderer diffs cells, so keep the existing whole-grid damage API.
         vec![Damage {
             x: 0,
             y: 0,
@@ -364,8 +323,6 @@ impl TermGrid for TerminalGrid {
     }
 
     fn session_text(&mut self) -> String {
-        // Read history directly without moving the viewport. Preserve repeated
-        // lines and hard breaks, joining only terminal-generated soft wraps.
         let grid = self.term.grid();
         let mut out = String::new();
         for y in -(grid.history_size() as i32)..self.size.rows as i32 {
@@ -403,7 +360,6 @@ mod tests {
             b"\x1b[14t\x1b[16t\x1b[18t\x1b[c\x1b[5n\x1b[3;7H\x1b[6nXY\x1b[6n\x1b[16t\x1b[14t";
         let expected =
             b"\x1b[4;120;160t\x1b[6;24;8t\x1b[8;5;20t\x1b[?6c\x1b[0n\x1b[3;7R\x1b[3;9R\x1b[6;24;8t\x1b[4;120;160t";
-        // Includes a single coalesced feed and every possible two-chunk split.
         for split in 0..=input.len() {
             let mut g = Vt100Grid::new(Size { cols: 20, rows: 5 });
             g.set_cell_size(8, 24);
@@ -433,8 +389,6 @@ mod tests {
         assert_eq!(g.take_pty_replies(), b"\x1b[4;0;0t\x1b[8;5;20t");
         g.set_cell_size(8, 24);
         g.feed(b"\x1b[14t\x1b[18t\x1b[1");
-        // Already-generated replies must keep the old dimensions even when
-        // the host drains them only after a resize and measurement update.
         g.resize(Size { cols: 30, rows: 8 });
         g.set_cell_size(10, 18);
         g.feed(b"4t\x1b[18t");
@@ -477,7 +431,6 @@ mod tests {
     #[test]
     fn queries_do_not_change_titles_or_title_stack_behavior() {
         let mut g = TerminalGrid::new(Size { cols: 20, rows: 5 });
-        // Save the original None title so restoring it emits ResetTitle.
         g.feed(b"\x1b[22t");
         g.feed(b"\x1b]2;first\x07\x1b[22t\x1b[14t\x1b]0;second\x1b\\\x1b[18t");
         assert_eq!(g.title(), "second");
@@ -492,8 +445,6 @@ mod tests {
 
     #[test]
     fn query_like_payload_in_osc_and_apc_does_not_reply() {
-        // CSI-looking text and C1 bytes are opaque payload, not queries. A raw
-        // ESC would instead terminate the string in the backend's VT parser.
         let input =
             b"\x1b]2;[14t [18t [6n [c \x9b14t\x07\x1b_Gpayload;[14t [18t [6n [c \x9b18t\x1b\\";
         for split in 0..=input.len() {
@@ -597,9 +548,6 @@ mod tests {
 
     #[test]
     fn tdf_picker_receives_font_size_without_advertising_unsupported_graphics() {
-        // Exact query from tdf 0.5.0's pinned ratatui-image 8.0.1 picker.
-        // Without CSI16 it returns NoCap before trying its ioctl fallback,
-        // then silently uses 10x20 even though tdf renders at measured pixels.
         let input = b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c\x1b[16t\x1b[5n";
         for split in 0..=input.len() {
             let mut g = TerminalGrid::new(Size { cols: 52, rows: 61 });
@@ -674,7 +622,6 @@ mod tests {
                 underline_color: CColor::Default,
             }
         );
-        // Cursor remains attached to the last hard line, not an old grid cell.
         g.feed(b"\x1b[3DXYZ");
         assert!(g.session_text().ends_with("secXYZ"));
     }
@@ -726,7 +673,6 @@ mod tests {
         assert!(g.hide_cursor());
         assert_eq!(g.scrollback_offset(), 0);
         assert!(!g.scroll_by(99));
-        // A full-screen child redraws in response to the new PTY dimensions.
         g.feed(b"\x1b[2J\x1b[HNEW\x1b[4;10HX");
         assert_eq!(g.cell(9, 3).ch, 'X');
         g.feed(b"\x1b[?1049l\x1b[?25h");
@@ -756,13 +702,10 @@ mod tests {
         let mut g = TerminalGrid::new(Size { cols: 20, rows: 5 });
         g.feed(b"before\x1b[?2026h after");
         assert_eq!(g.visible_text(), "before after");
-        // An interrupted child can leave sync enabled forever. Later output,
-        // including a resize, must not wait for its missing end marker.
         g.resize(Size { cols: 10, rows: 5 });
         g.feed(b"!");
         assert_eq!(g.session_text(), "before after!");
 
-        // Flushing at feed boundaries must keep partial UTF-8/CSI/OSC state.
         let frame = "\x1b[?2026h\x1b[31m你e\u{0301}\x1b]2;frame\x07\x1b[?2026l";
         for cut in 0..=frame.len() {
             let mut g = TerminalGrid::new(Size { cols: 20, rows: 5 });
@@ -793,15 +736,12 @@ mod tests {
         for i in 0..10 {
             g.feed(format!("line{i}\r\n").as_bytes());
         }
-        // The live view shows the tail.
         assert_eq!(g.cell(0, 0).ch, 'l');
         assert_eq!(g.scrollback_offset(), 0);
-        // Scrolling back reveals older lines.
         assert!(g.scroll_by(3));
         assert_eq!(g.scrollback_offset(), 3);
         let scrolled: String = (0..6).map(|x| g.cell(x, 0).ch).collect();
         assert_eq!(scrolled, "line5 ");
-        // Scrolling forward past live is clamped at the bottom.
         assert!(g.scroll_by(-99));
         assert_eq!(g.scrollback_offset(), 0);
         assert!(!g.scroll_by(-1));
@@ -903,10 +843,6 @@ mod tests {
 
     #[test]
     fn bracketed_paste_mode_is_reported() {
-        // gwae strips the host's paste markers when it decodes an
-        // back. Getting it wrong either runs a multi-line paste line by line
-        // (markers withheld from a shell that asked) or prints `[200~` as
-        // literal text (markers sent to a program that never asked).
         let mut g = Vt100Grid::new(Size { cols: 10, rows: 3 });
         assert!(!g.wants_bracketed_paste(), "off until the child asks");
         g.feed(b"\x1b[?2004h");
@@ -956,15 +892,12 @@ mod tests {
     #[test]
     fn vt100_reports_wide_char_widths() {
         let mut g = Vt100Grid::new(Size { cols: 20, rows: 5 });
-        // "你" is a two-column CJK glyph followed by an ASCII 'a'.
         g.feed("你a".as_bytes());
         let head = g.cell(0, 0);
         assert_eq!(head.ch, '你');
         assert_eq!(head.width, 2);
-        // The cell under its right half is a zero-width continuation.
         let cont = g.cell(1, 0);
         assert_eq!(cont.width, 0);
-        // Ordinary characters land after the full glyph width.
         let a = g.cell(2, 0);
         assert_eq!(a.ch, 'a');
         assert_eq!(a.width, 1);
@@ -974,13 +907,10 @@ mod tests {
     fn vt100_tracks_osc_title() {
         let mut g = Vt100Grid::new(Size { cols: 20, rows: 5 });
         assert_eq!(g.title(), "");
-        // OSC 2 (window title) terminated by BEL.
         g.feed(b"\x1b]2;my session\x07");
         assert_eq!(g.title(), "my session");
-        // OSC 0 (icon + window title) terminated by ST (ESC \).
         g.feed(b"\x1b]0;other title\x1b\\");
         assert_eq!(g.title(), "other title");
-        // A later title completely replaces the previous one.
         g.feed(b"\x1b]0;\x1b\\");
         assert_eq!(g.title(), "");
     }
@@ -988,7 +918,6 @@ mod tests {
     #[test]
     fn vt100_cell_keeps_combining_marks() {
         let mut g = Vt100Grid::new(Size { cols: 20, rows: 5 });
-        // e + U+0301 (combining acute): both codepoints must survive.
         g.feed("e\u{0301}x".as_bytes());
         let c = g.cell(0, 0);
         assert_eq!(c.ch, 'e');
@@ -997,7 +926,6 @@ mod tests {
         let mut s = String::new();
         c.push_codepoints(&mut s);
         assert_eq!(s, "e\u{0301}");
-        // Kitty placeholder base + row/col diacritics survive the same way.
         let mut g2 = Vt100Grid::new(Size { cols: 20, rows: 5 });
         g2.feed("\u{10EEEE}\u{0305}\u{030D}".to_string().as_bytes());
         let p = g2.cell(0, 0);

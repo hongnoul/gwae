@@ -1,27 +1,13 @@
-//! The event loop: setup, the main loop, teardown (verbatim move from `tui/mod.rs`).
-//!
-//! `run_tui` is intentionally still one function: this step only moves it.
-//! Structuring the loop (`App`, handlers) is follow-up work, not this refactor.
-
 use super::render::chrome_rows;
 use super::*;
 use std::time::Duration;
 
-/// Expand a leading `~` in each whitespace-separated word of a configured
-/// command.
-///
-/// Panes are spawned with `execvp`, not a shell, so a literal `~` argument
-/// would reach the program unexpanded and `startup_command = "yazi ~"` would
-/// open a directory named `~`. Only a leading `~` or `~/...` is touched; every
-/// other word is passed through byte for byte.
 fn expand_cmd_tildes(cmd: &str) -> String {
     let home = crate::config::home_dir();
     cmd.split_whitespace()
         .map(|w| match (w == "~" || w.starts_with("~/"), &home) {
             (true, Some(h)) => {
                 let rest = w.trim_start_matches('~').trim_start_matches('/');
-                // `join("")` would append a trailing separator, so a bare
-                // `~` is the home path itself.
                 if rest.is_empty() {
                     h.clone()
                 } else {
@@ -35,8 +21,6 @@ fn expand_cmd_tildes(cmd: &str) -> String {
         .join(" ")
 }
 
-/// The line `⌥+;` types into its new shell: the configured `agent`, or the
-/// `gwae agent` prompt that asks for it when unset.
 pub(crate) fn agent_line(agent: &str) -> String {
     let agent = agent.trim();
     if agent.is_empty() {
@@ -46,13 +30,6 @@ pub(crate) fn agent_line(agent: &str) -> String {
     }
 }
 
-/// Run the interactive TUI.
-/// Snapshot the live session for `crate::session` persistence.
-///
-/// Cwd is read from each pane's root process at snapshot time (libproc), so
-/// a shell that `cd`-ed since spawn restores where it *is*, not where it
-/// was born. A pane whose pid or cwd is unreadable saves `None` and falls
-/// back to the spawn dir on restore.
 #[allow(clippy::implicit_hasher)]
 fn snapshot_session(
     layout: &Layout,
@@ -78,21 +55,6 @@ fn snapshot_session(
     }
 }
 
-/// The focused pane's live working directory, for `spawn_in_focused_cwd`.
-///
-/// Read from the child's root process (the same libproc read the session
-/// snapshot uses), so a shell that `cd`-ed reports where it *is*. Returned
-/// only when the config opts in, a pane is focused, its pid still exists,
-/// and its cwd still resolves to an existing directory; every other case
-/// yields `None` and the spawn falls back to the ordinary spawn-dir
-/// resolution. One-shot by construction: the value is captured at the
-/// keystroke and consumed by the sync that spawns the pane.
-///
-/// `hatchery_owner` is the pane that was focused when the spawn dir was last
-/// picked with `⌥+d`. While that pane still holds focus the fresh pick is
-/// the user's latest word on where panes go, so it outranks the pane's cwd
-/// and this returns `None`. Moving focus anywhere clears the owner (see the
-/// drain loop), after which panes follow the focused cwd again.
 fn focused_pane_cwd(
     layout: &Layout,
     panes: &HashMap<PaneId, PtyPane>,
@@ -115,24 +77,13 @@ fn focused_pane_cwd(
     }
 }
 
-/// Run the interactive TUI.
 pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) -> Result<(), i32> {
     use std::io;
-    // Config is re-resolved whenever the config file changes on disk (see
-    // the reload check in the render loop). The palette follows `[theme]`
-    // overrides through the same reload. Every chrome color painted below
-    // reads from it.
     let mut cfg = cfg;
     let mut pal = cfg.palette();
     let mut stdout = io::stdout();
-    // Boot instant, still written into the handover's retired
-    // `boot_ago_ms` field for compatibility.
     #[cfg_attr(not(unix), allow(unused_variables))]
     let boot = Instant::now();
-    // Arm signal handlers + panic hook before the first pane exists, and hold
-    // a drop guard so every early return below still reaps. Quitting gwae is
-    // documented as killing everything in the panes; this makes that true for
-    // the abnormal exits too, not just ⌥+Shift+q.
     crate::reap::install();
     let _reap_guard = crate::reap::Guard;
     enable_raw_mode().map_err(|e| {
@@ -144,33 +95,8 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
         let _ = disable_raw_mode();
         return Err(1);
     }
-    // Turn off the host's automatic margin wrap (DECAWM) for our alt screen.
-    // gwae positions every run absolutely, so wrapping is never wanted: its
-    // only effect is that a run which overshoots the right margin (a glyph the
-    // host renders wider than the emulator assumed) spills onto the next row
-    // and smears that row's background across the screen. With DECAWM off the
-    // overshoot is clamped at the margin and repaired on the next frame.
     let _ = stdout.write_all(b"\x1b[?7l");
     let _ = stdout.flush();
-    // Request Kitty keyboard protocol *without* REPORT_ALL_KEYS.
-    //
-    // Ghostty + macOS Hangul (and other CJK IMEs) break when
-    // REPORT_ALL_KEYS_AS_ESCAPE_CODES is active: every key is reported as a
-    // CSI-u escape, so the OS IME composition never commits as normal UTF-8
-    // — Korean appears broken/duplicated inside gwae while it works fine in
-    // plain Ghostty. The bare-Alt HUD previously needed REPORT_ALL to see a
-    // lone Option press, but `chord_alt_until` already covers that via the
-    // repeated-chord fallback (and the bare-modifier path when the terminal
-    // does send it). So request only the disambiguation/alt-shift fixes.
-    //
-    // Ghostty's Hangul IME still flickers even with the reduced flags
-    // (DISAMBIGUATE+ALTERNATE+EVENT_TYPES) — Ghostty switches to CSI-u framing
-    // for *all* input while the protocol is active, which breaks the macOS
-    // IME preedit flush in the same way. So under Ghostty the default is now
-    // to leave the protocol entirely alone; the host already disambiguates
-    // without it. Users who prefer kitty semantics inside Ghostty can force it
-    // with `GWAE_KITTY_KEYBOARD=1`.
-    // Env overrides: GWAE_KITTY_KEYBOARD=0 disables, =1 forces enable.
     let kitty_env = std::env::var("GWAE_KITTY_KEYBOARD")
         .ok()
         .map(|v| v.trim().to_ascii_lowercase());
@@ -211,19 +137,9 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
     if kitty_keyboard {
         tracing::info!("kitty keyboard protocol enabled (bare Alt hover)");
     }
-    // Capture the mouse so clicks and drags land here: focus follows a click,
-    // a drag selects text, and a child that asked for mouse reporting gets the
-    // event forwarded verbatim. gwae itself does nothing with the wheel.
-    // The host must frame native Cmd+V/Ctrl+Shift+V as a paste event even
-    // when the focused child has not enabled the mode. Child mode changes
-    // live in its emulator, not the host. Without this request, newlines
-    // become Enter keys and pasted Option glyphs can trigger gwae commands.
     if let Err(e) = execute!(stdout, EnableBracketedPaste, EnableMouseCapture) {
         tracing::warn!("enable paste/mouse: {e}");
     }
-    // Whether the *host* terminal understands the Kitty graphics protocol.
-    // Gates APC passthrough: forwarding graphics sequences to a terminal that
-    // does not parse them would print base64 garbage over the frame.
     let host_kitty_graphics = host_supports_kitty_graphics();
     if host_kitty_graphics {
         tracing::info!("host supports kitty graphics; pane image passthrough enabled");
@@ -239,15 +155,8 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
     if std::env::var_os("GWAE_DEBUG_SIZE").is_some() {
         eprintln!("[gwae] initial terminal size -> {cols} cols x {rows} rows");
     }
-    // Where every pane in this session starts. `--dir` beats `agent_dir`
-    // beats gwae's inherited cwd; `⌥+d` rebinds it live for panes spawned
-    // from then on (existing panes keep whatever they were born with, since
-    // a process's cwd is not ours to change).
     let mut spawn_dir: Option<std::path::PathBuf> =
         crate::spawndir::resolve(cli_dir.as_deref(), &cfg.agent_dir);
-    // A configured directory that does not exist is a typo worth surfacing:
-    // the panes silently opening in `~` is exactly the confusion this
-    // feature exists to remove.
     {
         let raw = cli_dir
             .as_deref()
@@ -260,16 +169,7 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
             }
         }
     }
-    // A hot reload hands the previous image's session over in a temp file
-    // (see `crate::reload`). Taken before the default layout is built so the
-    // adopted tree replaces it rather than racing it.
     let handover = crate::reload::Handover::take();
-    // Session resurrection (dev-gated, see `crate::session`): a saved
-    // session restores its layout and respawns each pane in its old cwd,
-    // jcode panes on their exact conversation. A live handover outranks it:
-    // a hot reload's panes are *alive*, resurrection is for cold starts.
-    // An explicit `run <cmd>` also wins — the user being specific beats
-    // memory, same precedence as the startup harness.
     let session_path = crate::session::enabled()
         .then(crate::session::default_path)
         .flatten();
@@ -281,24 +181,17 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
         Some(h) => h.layout.clone(),
         None => match &restored {
             Some(s) if !s.layout.panes.is_empty() => s.layout.clone(),
-            // `[[startup_pane]]` names the launch columns (width + command);
-            // the older `startup_panes` count is the fallback shape.
             _ if !cfg.startup_pane.is_empty() => {
                 Layout::with_widths(&cfg.startup_pane.iter().map(|p| p.width).collect::<Vec<_>>())
             }
             _ => Layout::new(cfg.startup_panes.max(1)),
         },
     };
-    // A ⌥+d choice made before the reload must not be forgotten by the new
-    // image, so the handover's value wins over re-resolving the config.
     if let Some(h) = &handover {
         if h.spawn_dir.is_some() {
             spawn_dir = h.spawn_dir.clone();
         }
     }
-    // Same memory rule for a resurrected session's ⌥+d choice, but only
-    // when the directory still exists: a deleted tree falls back to the
-    // config's resolution rather than spawning panes into ENOENT.
     if let Some(s) = &restored {
         if let Some(dir) = &s.spawn_dir {
             if dir.is_dir() {
@@ -306,27 +199,12 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
             }
         }
     }
-    // Ask (at most once a day, on a background thread) whether a newer gwae
-    // exists. Started here so the request overlaps pane spawn instead of
-    // adding to startup; the answer lands in a slot the main loop reads, and
-    // a session that ends first simply never sees it. Nothing is ever
-    // installed by this: the notice names the command and stops.
     let update_slot = crate::update::spawn_check(cfg.update.check, cfg.update.source_detected());
     let (tx, rx) = channel::<PaneMsg>();
     let _control = {
         let tx = tx.clone();
         crate::control::listen(move |req| tx.send(PaneMsg::Control(req)).is_ok())
     };
-    // Input forwarder: a dedicated thread blocks in `event::read()` and
-    // forwards every host terminal event into the same channel the PTY
-    // readers use. The main loop then has exactly one blocking wait
-    // (`recv_timeout` below) that wakes instantly for a keystroke *or* a
-    // pane byte. The old shape — `event::poll(input_poll_ms)` with pane
-    // output drained between polls — taxed every echo with up to a full
-    // poll tick of queue latency; measured against other multiplexers that
-    // tick was the difference between ~2.5 ms and sub-millisecond echo.
-    // The thread parks in kernel space, costs nothing while idle, and dies
-    // with the process (reads fail once the terminal handle is gone).
     {
         let tx = tx.clone();
         std::thread::spawn(move || loop {
@@ -338,7 +216,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                 }
                 Err(e) => {
                     tracing::warn!("input forwarder: event read: {e}");
-                    // Don't spin on a persistently failing terminal.
                     std::thread::sleep(std::time::Duration::from_millis(50));
                 }
             }
@@ -349,18 +226,8 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
     let initial_sizes: HashMap<_, _> = pane_grid_sizes(&layout, GridSize { cols, rows }, &cfg)
         .into_iter()
         .collect();
-    // Spawn every pane in the initial strip; the rest get the user's shell.
-    // Sort by id: `panes` is a HashMap, and unsorted iteration made *which
-    // pane runs the command* random (ids are allocated in column order, so id
-    // order is column order).
-    //
-    // The first pane is a plain shell unless `run <cmd>`, `startup_command`,
-    // or a `[[startup_pane]]` command names something else.
     let mut pane_ids: Vec<PaneId> = layout.panes.keys().copied().collect();
     pane_ids.sort_unstable();
-    // Reload path: the panes already exist as live PTYs inherited across the
-    // execve, so they are adopted rather than spawned. Their children never
-    // learn that gwae's code was replaced underneath them.
     #[cfg(unix)]
     if let Some(h) = &handover {
         {
@@ -369,8 +236,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                     Ok(p) => {
                         panes.insert(hp.id, p);
                     }
-                    // One unusable fd must not cost the whole session: the
-                    // pane is dropped from the layout and the rest carry on.
                     Err(e) => {
                         tracing::error!("adopt pane {}: {e}", hp.id);
                     }
@@ -379,16 +244,12 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
         }
     }
     let reloading = handover.is_some();
-    // Resurrection records by pane id. When present the per-pane spawn below
-    // is a shell in the record's cwd instead of the startup defaults.
     let restore_recs: HashMap<PaneId, crate::session::PaneRecord> = restored
         .as_ref()
         .map(|s| s.panes.iter().map(|r| (r.id, r.clone())).collect())
         .unwrap_or_default();
     let restoring = !restore_recs.is_empty();
     for (i, pid) in pane_ids.iter().enumerate() {
-        // Already adopted above; spawning would start a second child on a
-        // pane that already has a live one.
         if reloading {
             break;
         }
@@ -397,9 +258,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
             String::new()
         } else if i == 0 && !restoring {
             if initial.trim().is_empty() {
-                // `[[startup_pane]]` names the first pane's command; the
-                // older `startup_command` scalar still works. Empty means
-                // a plain shell.
                 let standing = cfg
                     .startup_pane
                     .first()
@@ -415,8 +273,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                 initial.clone()
             }
         } else if !restoring {
-            // Later `[[startup_pane]]` slots run their configured command;
-            // an empty one keeps the default shell.
             cfg.startup_pane
                 .get(i)
                 .map(|p| p.command.as_str())
@@ -426,9 +282,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
         } else {
             String::new()
         };
-        // The record's cwd (captured live from the old child) wins over the
-        // session spawn dir, but only while it still exists: a deleted tree
-        // falls back rather than failing the spawn.
         let pane_dir: Option<&std::path::Path> = match rec {
             Some(r) => r
                 .cwd
@@ -460,81 +313,37 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
     }
     let mut frame: Vec<Cell> = Vec::new();
     let mut last: Vec<Cell> = Vec::new();
-    // Where the real (hidden) host cursor was parked last frame. The IME
-    // preedit anchor (see the park write below) only needs a repaint when the
-    // focused cursor cell actually moved.
     let mut host_cursor_parked: Option<(u16, u16)> = None;
     let mut buf: Vec<u8> = Vec::new();
     let mut host_images = crate::graphics_host::Host::default();
     let mut dirty = true;
-    // Headless PTY tests must not inherit a real Option key held in another
-    // terminal. Protocol key events still work when this explicit opt-out is
-    // set; normal interactive sessions retain native polling by default.
     let native_modifiers =
         native_modifier_poll_enabled(std::env::var("GWAE_NO_NATIVE_MODIFIERS").ok().as_deref());
     let mut bare_alt_held = false;
     let mut chord_alt_until: Option<Instant> = None;
     let mut last_alt_held = false;
-    // Startup-only cheat-sheet HUD: shown once at init, dismissed on first key.
-    // `startup_hud = false` opts out; `⌥+/` still toggles it later.
-    // A hot reload is not a startup: the user already knows the keys, so the
-    // sheet would only flash over their live session on every rebuild.
     let mut hud_active: bool = cfg.startup_hud && !reloading;
-    // The ⌥-hold dashboard's geometry for the frame currently on screen, so a
-    // click can be resolved against the tiles the user is actually looking at.
-    // `None` whenever the panel is not up.
     let mut hud_plan: Option<HudPlan> = None;
-    // One-shot typeahead for panes not spawned yet: `⌥+;` queues its agent
-    // line here and `sync_panes` types it into the new shell, then forgets.
     let mut typeahead: HashMap<PaneId, crate::control::SpawnSpec> = HashMap::new();
-    // An adopted pane's grid starts empty (contents are not carried across a
-    // reload), so ask each child to redraw. Without this the screen stays
-    // blank until the user types, which reads as a crash. The nudge is a
-    // deliberate, observable size change, so it finishes in two phases: the
-    // restore lands a moment later, from the loop.
     let mut repaint_restore = RepaintRestore::default();
     if reloading {
         repaint_restore = nudge_repaint(&mut panes);
     }
-    // The title currently shown on the host terminal; we only write when it
-    // changes so we don't spam the host with identical OSC sequences.
     let mut last_title: String = String::new();
-    // Live config reload state: the file we watch, its last seen mtime, when
-    // we last checked, and the transient note shown after a reload.
     let cfg_path = Config::default_path();
     let mut cfg_mtime = Config::mtime(&cfg_path);
     let mut reload_check = Instant::now();
-    // Session persistence (dev-gated): the loop snapshots on a slow tick and
-    // at teardown, writing only when the serialized state changed. Resume
-    // ids are sticky: captured whenever the daemon snapshot matches a pane
-    // title, kept across stale polls, so a daemon hiccup at save time never
-    // downgrades a resumable pane to a fresh spawn.
     let mut session_save_check = Instant::now();
     let mut session_last_json: Option<String> = None;
-    // Set when the session ends by its own hand (last pane's process
-    // exiting): the saved state is discarded and the teardown save below
-    // must not write it back.
     let mut session_ended = false;
-    // Hot reload (dev): watch our own binary and swap into the new build
-    // in place, keeping every pane. See `crate::reload`.
     #[cfg(unix)]
     let hot_reload = crate::reload::enabled();
     #[cfg(unix)]
     let exe_path = crate::reload::own_path().ok();
     #[cfg(unix)]
     let mut exe_mtime = exe_path.as_deref().and_then(crate::reload::binary_mtime);
-    // A rebuild is not atomic: the linker truncates and writes, so the file
-    // can be seen mid-write with a fresh mtime and a broken image. Waiting
-    // for the mtime to stop moving costs one poll interval and avoids
-    // exec'ing a half-written binary.
     #[cfg(unix)]
     let mut exe_changed_at: Option<Instant> = None;
-    // Auto-rebuild watch (dev): when `GWAE_DEV_WATCH=1` the session builds
-    // itself on source change, so `make dev` needs no manual step. The
-    // live panes always show the last good image: a build runs off the
-    // event loop with piped output, and only a clean, signed, loadable
-    // binary feeds the exec path above. Failures are invisible except for
-    // the dim HUD pill; detail waits in the `⌥+/` overlay.
     #[cfg(unix)]
     let auto_build = crate::reload::watch_enabled() && hot_reload;
     #[cfg(unix)]
@@ -543,9 +352,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
     let mut src_changed_at: Option<Instant> = None;
     #[cfg(unix)]
     let mut build_child: Option<std::process::Child> = None;
-    // Tail of the in-flight build's output, filled by drain threads so the
-    // child never blocks writing into a pipe nobody reads. See the spawn
-    // site: not draining deadlocks the build and holds cargo's target lock.
     #[cfg(unix)]
     let mut build_output: Option<std::sync::Arc<std::sync::Mutex<String>>> = None;
     #[cfg(unix)]
@@ -556,79 +362,27 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
     let mut build_cooldown_until: Option<Instant> = None;
     #[cfg(unix)]
     let mut build_error: Option<String> = None;
-    // Crash-loop guard: too many execs in a minute pins the last good
-    // image and stops watching until a manual rebuild.
     #[cfg(unix)]
     let mut exec_attempts: Vec<Instant> = Vec::new();
     #[cfg(unix)]
     let mut watch_held: Option<String> = None;
-    // Quiet-window wait start for the exec gate above: held across ticks
-    // while panes are busy, cleared on fire.
     #[cfg(unix)]
     let mut exe_wait_start: Option<Instant> = None;
     let mut size_check = Instant::now();
-    // Last time *anything* happened (a keystroke or a byte from any pane).
-    // Drives the adaptive input poll below: tight while in use, relaxed once
-    // the whole screen has gone quiet.
     let mut last_activity = Instant::now();
-    // Spawn-directory picker (⌥+d): the candidate list, the typed filter, and
-    // the highlighted row. Built when the picker opens rather than at startup
-    // so a repo cloned mid-session shows up without a restart.
     let mut dir_pick: Option<DirPicker> = None;
-    // Harness picker (`⌥+;` with more than one answer, `⌥+⇧+;` always): the
-    // state-ordered candidates, the typed filter, and the highlighted row.
-    // Built when the chord fires rather than at startup so a harness
-    // installed mid-session shows up without a restart. The `⌥+;` fast paths
-    // (an override, a remembered pick, a lone install) never open it; the
-    // `⌥+⇧+;` force-pick always does.
-    // Force-quit confirmation (⌥+Shift+q): true while the centered disclaimer
-    // is up. Quitting kills every pane's process, so the chord arms this
-    // overlay and a second deliberate keystroke commits.
     let mut quit_confirm = false;
-    // Pane selection: highlight while dragging, copy on release.
     let mut selection: Option<Selection<PaneId>> = None;
-    // Layout changed and PTYs must be reconciled (spawn missing panes, kill
-    // removed ones). Deferred until *after* the next frame is flushed: a
-    // pane spawn (⌥+Enter) paints its empty frame first and forks the shell
-    // after, so the keypress-to-frame latency never includes openpty+fork
-    // (~3-5 ms). The spawned child's first output wakes the loop again via
-    // the channel and fills the frame in.
     let mut needs_sync = false;
-    // One-shot cwd for the next deferred sync's spawn: the focused pane's
-    // directory captured at the `⌥+;`, `⌥+b`, or `⌥+Enter` press (see
-    // `focused_pane_cwd`). Consumed and cleared by the sync that spawns the
-    // pane. An empty (new) strip has no focused pane, so it stays `None`
-    // and the pane opens in the ordinary spawn dir.
     let mut pending_focused_cwd: Option<std::path::PathBuf> = None;
-    // The pane focused when `⌥+d` last picked a spawn dir. Until focus
-    // leaves it, spawns use the pick rather than that pane's cwd (a pick is
-    // newer intent than wherever the pane happens to be). Cleared at the top
-    // of every input event once focus differs.
     let mut hatchery_owner: Option<PaneId> = handover.as_ref().and_then(|h| h.hatchery_owner);
-    // Host terminal events forwarded by the input thread, not yet handled.
-    // Lives outside the loop because a `break 'drain` (e.g. per-kill frames
-    // under a held ⌥+q) must keep the remaining queued events for the next
-    // iteration instead of dropping them.
     let mut pending_input: std::collections::VecDeque<Event> = std::collections::VecDeque::new();
 
     'main: loop {
-        // The loop's single blocking wait: sleep until *any* event source
-        // fires — a keystroke or mouse report (via the input forwarder
-        // thread) or pane output (via the PTY reader threads) — or until the
-        // timer tick expires for the periodic work below (size re-check,
-        // note expiry, status flips, bare-Option HUD detection). A dirty
-        // frame or leftover input skips the block entirely so rendering is
-        // never delayed. `input_poll_interval` keeps its adaptive cadence,
-        // but it now only paces timers: input latency no longer depends on
-        // it, because an event on the channel ends the wait immediately.
         let mut next_msg = if dirty || !pending_input.is_empty() {
             rx.try_recv().ok()
         } else {
             let mut tick = input_poll_interval(cfg.input_poll_ms, last_activity.elapsed());
-            // A pending repaint restore is a deadline: sleeping past it would
-            // leave every adopted pane one row taller than it should be for a
-            // whole idle tick (up to 30ms), which the user would see as the
-            // frame not quite fitting.
             if repaint_restore.is_pending() {
                 let until = repaint_restore
                     .due_at()
@@ -638,9 +392,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
             rx.recv_timeout(tick).ok()
         };
         while let Some(msg) = next_msg.take() {
-            // Any traffic (input, output, or an exit) is activity: keep the
-            // timer tick tight so a burst of output is drained and drawn at
-            // full rate rather than at the idle backoff.
             last_activity = Instant::now();
             match msg {
                 PaneMsg::Input(ev) => {
@@ -678,22 +429,12 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                     }
                 }
                 PaneMsg::Exited(pid) => {
-                    // A pane whose process exited closes naturally, exactly
-                    // like Alt+q: remove it from the layout, compact columns
-                    // (fill left first), and reap the PTY. When the last pane
-                    // exits there is nothing left to show, so gwae quits.
                     if let Some(p) = panes.get_mut(&pid) {
                         p.alive = false;
                     }
                     let total = layout_pane_count(&layout);
                     let in_layout = layout.locate_pane(pid).is_some();
                     if in_layout && total <= 1 {
-                        // The user exited the last process themselves: the
-                        // session ended, it did not crash. Resurrecting it
-                        // next launch would undo a deliberate goodbye, so
-                        // the saved state is discarded, not finalized. The
-                        // teardown save below skips an already-cleared path
-                        // because the layout still carries this dead pane.
                         if let Some(path) = session_path.as_deref() {
                             crate::session::discard(path);
                         }
@@ -706,33 +447,20 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                         let _ = layout.apply(Action::ClosePane(pid), v, f);
                         needs_sync = true;
                     } else {
-                        // Already removed from the layout (explicit kill);
-                        // just drop the dead PTY handle.
                         panes.remove(&pid);
                     }
                     dirty = true;
                 }
             }
-            // Drain whatever else is queued without blocking, then move on
-            // to handle input and paint one frame for the whole batch.
             next_msg = rx.try_recv().ok();
         }
 
-        // Second half of the reload repaint nudge: put the real sizes back
-        // once the child has had time to notice it grew. Doing this here
-        // rather than sleeping in the adopt path keeps the loop responsive
-        // while the panes are momentarily one row taller.
         if repaint_restore.maybe_apply(&mut panes) {
             dirty = true;
         }
 
-        // Keep the frame sized to the live terminal, even when a resize event
-        // is dropped or coalesced. Re-measuring here guarantees the panes stay
-        // full-bleed to the actual right margin.
         if size_check.elapsed() >= SIZE_POLL {
             size_check = Instant::now();
-            // Font/DPI changes can alter pixels without changing rows/cols.
-            // Keep the last valid metrics across a transient ioctl failure.
             if let Some(measured) = CellPixels::measure() {
                 cell_pixels = measured;
             }
@@ -742,11 +470,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
             }
         }
 
-        // Session persistence tick (dev-gated). Two steps, both cheap:
-        //
-        // Snapshot + save when changed: serialize the tiny state and write
-        // only when the bytes moved, so an idle session costs one string
-        // compare per tick and zero I/O.
         if session_path.is_some() && session_save_check.elapsed() >= crate::session::SAVE_POLL {
             session_save_check = Instant::now();
             let snap = snapshot_session(&layout, &panes, spawn_dir.as_deref());
@@ -761,15 +484,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                 }
             }
         }
-        // Live config reload. Editing the config file repaints the running
-        // session, so a config edit is a save away rather than a restart:
-        // restarting would kill every pane, which is exactly what someone
-        // running long-lived agents cannot afford.
-        //
-        // Polled by mtime rather than a filesystem watcher: one `stat` at the
-        // rate below is negligible next to the render loop, and it avoids a
-        // dependency plus the cross-platform watcher differences on the three
-        // OSes gwae supports.
         if reload_check.elapsed() >= CONFIG_POLL {
             reload_check = Instant::now();
             let now = Config::mtime(&cfg_path);
@@ -777,38 +491,22 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                 cfg_mtime = now;
                 match Config::load_checked(&cfg_path) {
                     Ok(new) => {
-                        // Keep the panes and their harnesses exactly as they
-                        // are; only adopt what is re-read every frame.
-                        // The palette is re-read too, so a `[theme]` edit
-                        // repaints the chrome on the next frame.
                         cfg.adopt_appearance(new);
                         pal = cfg.palette();
                         dirty = true;
                     }
                     Err(e) => {
-                        // Keep the running config: a half-written file (the
-                        // editor saved mid-keystroke) must not blow away the
-                        // running session.
                         tracing::warn!("config error: {}", first_line(&e));
                         dirty = true;
                     }
                 }
             }
         }
-        // Auto-rebuild (dev): sources changed -> build off the event
-        // loop with piped output. Only a clean, loadable binary reaches
-        // the exec path below; failures stay invisible on the last good
-        // image with the error held for the `⌥+/` overlay.
         #[cfg(unix)]
         if auto_build && watch_held.is_none() {
-            // Poll an in-flight build without blocking the frame.
             if let Some(child) = build_child.as_mut() {
                 match child.try_wait() {
                     Ok(Some(status)) => {
-                        // The drain threads own the pipes, so the tail is
-                        // already collected: read it rather than reading the
-                        // child, which would block on a pipe nobody is
-                        // writing to.
                         build_child = None;
                         let stderr_tail = build_output
                             .take()
@@ -824,34 +522,25 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                         match outcome {
                             crate::reload::BuildOutcome::Ready => {
                                 build_error = None;
-                                // Codesign the fresh image the way
-                                // `make dev-build` does, best-effort.
                                 if let Some(exe) = exe_path.as_deref() {
                                     let _ = std::process::Command::new("codesign")
                                         .args(["-f", "-s", "-"])
                                         .arg(exe)
                                         .output();
                                 }
-                                // Fall through to the exec path below:
-                                // the binary mtime moved, so it fires.
                             }
                             crate::reload::BuildOutcome::Failed(msg) => {
                                 if msg.is_empty() {
-                                    // Cached no-op build: nothing to do.
                                 } else {
                                     build_error = Some(msg);
                                 }
-                                // Back off before the next attempt so a
-                                // save storm does not fork builds forever.
                                 build_cooldown_until =
                                     Some(Instant::now() + std::time::Duration::from_secs(5));
                             }
                         }
                         dirty = true;
                     }
-                    Ok(None) => {
-                        // Still building: keep the pill up, keep painting.
-                    }
+                    Ok(None) => {}
                     Err(_) => {
                         build_child = None;
                         build_output = None;
@@ -859,8 +548,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                     }
                 }
             } else {
-                // No build running: watch sources with a settle window so
-                // a save burst fires one build, not one per keystroke.
                 let now_src = crate::reload::source_mtime();
                 if now_src != src_mtime {
                     src_mtime = now_src;
@@ -873,21 +560,12 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                         .unwrap_or(false)
                 {
                     src_changed_at = None;
-                    // Snapshot the binary mtime so the outcome check can
-                    // tell a real rebuild from a cached no-op.
                     build_before = exe_path.as_deref().and_then(crate::reload::binary_mtime);
-                    // Spawn detached from the panes: piped output, never
-                    // touching a PTY. The agent session driving the
-                    // feature reads its own log; this session stays
-                    // pristine on the last good image.
                     let mut cmd = std::process::Command::new("cargo");
                     cmd.args(["build", "--offline"])
                         .stdin(std::process::Stdio::null())
                         .stdout(std::process::Stdio::piped())
                         .stderr(std::process::Stdio::piped());
-                    // Run from the workspace root so relative manifests
-                    // resolve. Best-effort: failure to spawn just
-                    // retries next poll.
                     if let Some(exe) = exe_path.as_deref() {
                         if let Some(root) = exe
                             .parent()
@@ -899,10 +577,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                     }
                     match cmd.spawn() {
                         Ok(mut child) => {
-                            // Drain both pipes continuously. Without this the
-                            // build deadlocks once its output fills the pipe
-                            // buffer, and takes cargo's target lock with it;
-                            // see `reload::drain_build_output`.
                             build_output = Some(crate::reload::drain_build_output(&mut child));
                             build_child = Some(child);
                             build_phase = Some(crate::reload::BuildPhase::Building);
@@ -917,16 +591,11 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                 }
             }
         }
-        // Hot reload: the binary on disk changed, so replace this process
-        // with the new build and carry every pane across (see
-        // `crate::reload`). Dev-gated: the failure mode of a subtly wrong
-        // reload is orphaned agent processes, not a bad frame.
         #[cfg(unix)]
         if hot_reload {
             if let Some(exe) = exe_path.as_deref() {
                 let now = crate::reload::binary_mtime(exe);
                 if now != exe_mtime {
-                    // Changed: note when, and wait for it to settle.
                     exe_mtime = now;
                     exe_changed_at = Some(Instant::now());
                 } else if exe_changed_at
@@ -934,8 +603,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                     .unwrap_or(false)
                 {
                     exe_changed_at = None;
-                    // Crash-loop guard: too many execs in a minute pins
-                    // the last good image and holds the watch.
                     exec_attempts.retain(|t| t.elapsed() < std::time::Duration::from_secs(60));
                     if exec_attempts.len() >= 3 {
                         watch_held =
@@ -943,27 +610,16 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                         tracing::error!("hot reload held: crash-loop guard fired");
                         dirty = true;
                     } else {
-                        // Prefer a quiet window so output does not tear
-                        // mid-frame: hold the exec until panes go quiet
-                        // (300ms) or 2s pass, whichever comes first.
                         let quiet =
                             last_activity.elapsed() >= std::time::Duration::from_millis(300);
                         let waited_long_enough =
                             exe_wait_start.get_or_insert(Instant::now()).elapsed()
                                 >= std::time::Duration::from_secs(2);
                         if !quiet && !waited_long_enough {
-                            // Not quiet yet: re-arm the settle and try
-                            // again next tick. The wait clock keeps
-                            // running so a busy session still reloads
-                            // after 2s.
                             exe_changed_at = Some(Instant::now());
                         } else {
                             exe_wait_start = None;
                             exec_attempts.push(Instant::now());
-                            // Leave the terminal exactly as a normal exit would: the
-                            // tty is kernel state and survives the exec, so a new
-                            // image would otherwise inherit raw mode and the alt
-                            // screen and paint into a screen it never entered.
                             tracing::info!("hot reload: binary changed, execing new image");
                             let _ = stdout.write_all(&host_images.clear());
                             restore_terminal(&mut stdout, kitty_keyboard);
@@ -974,12 +630,8 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                 hatchery_owner,
                                 boot,
                             ) {
-                                // `Ok` is uninhabited: the process is gone.
                                 Ok(never) => match never {},
                                 Err(e) => {
-                                    // The exec failed, so this image is still running
-                                    // and still owns every pane. Put the screen back
-                                    // and carry on rather than dying with them.
                                     tracing::error!("hot reload failed: {e}");
                                     if let Err(e) = re_enter_terminal(&mut stdout) {
                                         tracing::error!("restore after failed reload: {e}");
@@ -989,26 +641,16 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                     dirty = true;
                                 }
                             }
-                        } // end quiet-gate else: exec path above only runs when quiet or timed out
+                        }
                     }
                 }
             }
         }
 
-        // The background update check, if it found something. Taken (not
-        // read) so it is logged exactly once per session. The check still
-        // runs for its side effect: it writes the daily cache that
-        // `gwae doctor` reads.
         if let Some(text) = update_slot.lock().ok().and_then(|mut g| g.take()) {
             tracing::info!("{text}");
         }
 
-        // Handle the host terminal events forwarded by the input thread.
-        // Batch semantics are unchanged from the old zero-timeout drain:
-        // Korean (Hangul) composition and fast typing queue multiple UTF-8
-        // KeyEvents per frame; handling them all before rendering avoids a
-        // render+wait of latency per syllable. `break 'drain` (per-kill
-        // frames) leaves the remainder queued for the next iteration.
         if !pending_input.is_empty() {
             last_activity = Instant::now();
             'drain: loop {
@@ -1016,17 +658,11 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                     Some(ev) => Ok(ev),
                     None => break 'drain,
                 };
-                // Focus moved since the ⌥+d pick (a nav chord, a click, a
-                // spawn, a close): the pick no longer outranks the focused
-                // pane's cwd.
                 if hatchery_owner.is_some() && hatchery_owner != focused_pane(&layout) {
                     hatchery_owner = None;
                 }
                 match ev {
                     Ok(Event::Paste(text)) => {
-                        // Native paste is data, never a sequence of keybinds.
-                        // In particular, a pasted newline cannot confirm quit
-                        // or accept a picker, and Option glyphs stay text.
                         selection.take_if(|s| !s.dragging);
                         hud_active = false;
                         dirty = true;
@@ -1043,9 +679,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                             continue;
                         }
                         if let Some(p) = focused_pane(&layout).and_then(|pid| panes.get_mut(&pid)) {
-                            // Re-frame for this child's current DECSET 2004
-                            // state. Agent panes receive the same text event,
-                            // not a clipboard chord (which could paste twice).
                             let bracketed = p.grid.wants_bracketed_paste();
                             let bytes = select::paste_bytes(&text, bracketed);
                             if !bytes.is_empty() {
@@ -1063,25 +696,8 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                     Ok(Event::Key(ke))
                         if matches!(ke.kind, KeyEventKind::Press | KeyEventKind::Repeat) =>
                     {
-                        // Non-US layouts have no Option glyphs: macOS resolves
-                        // Option+h under Korean/Cyrillic/… to the bare base
-                        // letter, so the event is indistinguishable from a
-                        // plain `h`. The native modifier poll knows the
-                        // physical Option key is down; re-tag the event as an
-                        // Alt chord so every ⌥ bind works regardless of the
-                        // active input source. No-op when the terminal already
-                        // reported Alt, when the glyph fallback applies (the
-                        // glyphs are non-ASCII), and in tests/other platforms
-                        // (the poll reads false there).
                         let ke = apply_native_option(&ke, native_modifiers && macos_option_held());
-                        // The HUD persists until the next key press; ⌥+/ toggles
-                        // it explicitly, so remember whether it was up before we
-                        // dismiss it here.
                         let hud_was_active = hud_active;
-                        // Typing dismisses a finished selection, the way it does in
-                        // any editor: the highlight is a transient artifact of the
-                        // drag, and leaving it inverted over live pane output would
-                        // read as corruption. A drag still in flight is left alone.
                         if selection.take_if(|s| !s.dragging).is_some() {
                             dirty = true;
                         }
@@ -1089,7 +705,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                             hud_active = false;
                             dirty = true;
                         }
-                        // Bare Alt hold: track before handle_key so chords don't double-count.
                         let bare_alt = is_alt_modifier(&ke);
                         if bare_alt {
                             if !bare_alt_held {
@@ -1097,10 +712,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                 dirty = true;
                             }
                         } else {
-                            // Fallback for terminals that don't send bare Alt press/release
-                            // (no Kitty keyboard protocol): any Alt chord counts as "held"
-                            // for a short window so the centered HUD/minimap still reveals on press-and-hold
-                            // via repeated chords (Option+hjkl etc.) or a single chord.
                             let alt_chord = ke.modifiers.contains(KeyModifiers::ALT)
                                 || matches!(
                                     ke.code,
@@ -1123,23 +734,11 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                         | KeyCode::Char('\u{da}')
                                 );
                             if alt_chord {
-                                // Short window so tapping Option+h for navigation
-                                // doesn't linger 600ms after release. Hold stays
-                                // visible via repeats (each chord refreshes) but
-                                // vanishes ~180ms after the last chord.
                                 chord_alt_until = Some(Instant::now() + Duration::from_millis(180));
                                 dirty = true;
                             }
                         }
-                        // While the force-quit disclaimer is up it owns the
-                        // keyboard: nothing may reach a pane, because the very
-                        // next keystroke may destroy every pane. Only the same
-                        // chord again (or Enter) commits; anything else cancels,
-                        // so a stray key can never quit by accident.
                         if quit_confirm {
-                            // A held chord repeats; the disclaimer must only
-                            // commit on a second deliberate press, never on
-                            // the auto-repeat of the chord that armed it.
                             if ke.kind == KeyEventKind::Repeat {
                                 continue;
                             }
@@ -1152,13 +751,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                             dirty = true;
                             continue;
                         }
-                        // While the directory picker is open it owns the
-                        // keyboard: every printable key types into the filter, so
-                        // nothing may reach a pane. Arrows move, ⌃/⌥+j/k moves
-                        // too (bare j/k must keep filtering paths), ⏎ takes it
-                        // for the session, `⌥+s` writes it to the config file,
-                        // esc cancels. Bare `s` cannot save, because `s` is a
-                        // filter character like any other.
                         if let Some(pick) = dir_pick.as_mut() {
                             let alt = ke.modifiers.contains(KeyModifiers::ALT);
                             let mut chosen: Option<(std::path::PathBuf, bool)> = None;
@@ -1184,9 +776,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                         }
                                         close = true;
                                     }
-                                    // ß is what macOS sends for ⌥+s when Option is not
-                                    // mapped to Meta, the same fallback the rest of
-                                    // the chords carry.
                                     KeyCode::Char('\u{df}') => {
                                         if let Some(c) = pick.current() {
                                             chosen = Some((c.path, true));
@@ -1203,8 +792,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                     _ => {}
                                 }
                             }
-                            // The picker's harness decides which config key `save` writes.
-                            // Read it before we clear `dir_pick`.
                             let harness_for_save = pick.harness_label.clone();
                             if close {
                                 dir_pick = None;
@@ -1220,29 +807,16 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                         tracing::warn!("spawn dir save error: {e}");
                                     }
                                 }
-                                // A config write bumps the mtime; adopt it now so
-                                // the reload watcher does not report our own save
-                                // back to us as an external edit.
                                 cfg_mtime = Config::mtime(&cfg_path);
                             }
                             dirty = true;
                             continue;
                         }
                         if let Some(cmd) = handle_key(&ke) {
-                            // Destructive commands never fire on auto-repeat:
-                            // holding ⌥+q must not kill panes faster than the
-                            // HUD can repaint them, and a held quit or toggle
-                            // must not confirm or flicker itself. The repeat
-                            // still refreshes the hold window above, so the
-                            // dashboard stays up while the key is down — it
-                            // just stops acting on it.
                             if ke.kind == KeyEventKind::Repeat && !cmd.is_repeatable() {
                                 continue;
                             }
                             match cmd {
-                                // Arm the disclaimer rather than exiting: the
-                                // second press (handled above) is the one that
-                                // actually kills every pane.
                                 Cmd::Quit => {
                                     quit_confirm = true;
                                     dirty = true;
@@ -1252,10 +826,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                     dirty = true;
                                 }
                                 Cmd::DirPick => {
-                                    // Rebuilt on every open: repos are cloned and
-                                    // deleted while gwae runs, and the scan is a
-                                    // handful of readdirs. The title label is the
-                                    // first word of the `agent` key.
                                     let harness_label = crate::tui::shell_split(&cfg.agent)
                                         .first()
                                         .cloned()
@@ -1277,10 +847,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                 Cmd::ScrollBack(d) => {
                                     if let Some(pid) = focused_pane(&layout) {
                                         if let Some(p) = panes.get_mut(&pid) {
-                                            // A full-screen app (vim, less) owns
-                                            // its own scrolling and has no
-                                            // scrollback of ours to move, so send
-                                            // it the arrow keys it expects instead.
                                             if p.grid.alternate_screen() {
                                                 let key: &[u8] =
                                                     if d > 0 { b"\x1b[A" } else { b"\x1b[B" };
@@ -1297,17 +863,9 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                 Cmd::Act(a) => {
                                     let v = Viewport::new(cols);
                                     let f = FollowScroll::default();
-                                    // Closing the last pane leaves nothing to show,
-                                    // so gwae exits instead of resurrecting a
-                                    // fresh default layout.
                                     if a == Action::KillPane && layout_pane_count(&layout) <= 1 {
                                         break 'main;
                                     }
-                                    // A spawn-agent press resolves the harness
-                                    // first: an override, a remembered pick, or
-                                    // a lone install spawns directly with no
-                                    // UI, while anything else opens the
-                                    // overlay and spawns on confirm.
                                     if a == Action::SpawnAgent {
                                         let focused_cwd = focused_pane_cwd(
                                             &layout,
@@ -1330,10 +888,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                         dirty = true;
                                         continue;
                                     }
-                                    // A shell split (⌥+b) or a new column
-                                    // (⌥+Enter) lands in the focused strip, so
-                                    // it follows the focused pane's cwd too.
-                                    // Captured before the apply moves focus.
                                     if matches!(a, Action::SplitBelow | Action::NewColumn) {
                                         pending_focused_cwd = focused_pane_cwd(
                                             &layout,
@@ -1345,16 +899,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                     let _ = layout.apply(a, v, f);
                                     needs_sync = true;
                                     dirty = true;
-                                    // A kill must paint before the next key is
-                                    // read: holding ⌥+q repeats faster than
-                                    // frames, so without this every queued
-                                    // repeat lands in the same drain batch. The
-                                    // layout would lose several panes while the
-                                    // HUD still showed the first frame, and the
-                                    // user — watching a stale dashboard — keeps
-                                    // holding into working panes. Yield to the
-                                    // render loop instead, so each kill gets its
-                                    // own frame and the dashboard tracks it.
                                     if a == Action::KillPane {
                                         break 'drain;
                                     }
@@ -1362,8 +906,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                 Cmd::Input(bytes) => {
                                     if let Some(pid) = focused_pane(&layout) {
                                         if let Some(p) = panes.get_mut(&pid) {
-                                            // Typing means you want the prompt:
-                                            // snap a scrolled-back pane to live.
                                             if p.grid.scroll_to_bottom() {
                                                 dirty = true;
                                             }
@@ -1379,21 +921,12 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                     Ok(Event::Key(ke)) if ke.kind == KeyEventKind::Release => {
                         if is_alt_modifier(&ke) && bare_alt_held {
                             bare_alt_held = false;
-                            // Bare release means the physical key is up — drop the
-                            // fallback window too so a preceding Alt+hjkl chord
-                            // doesn't linger after the hold is gone.
                             chord_alt_until = None;
                             dirty = true;
                         } else if ke.modifiers.contains(KeyModifiers::ALT) || is_alt_modifier(&ke) {
-                            // Keep chord hold alive until its timeout expires.
                         }
                     }
                     Ok(Event::Mouse(me)) => {
-                        // The ⌥-hold dashboard is a control surface, not a
-                        // picture: while it is up, a click on a tile focuses that
-                        // pane and a click anywhere else on the panel is
-                        // swallowed, so the box never leaks a selection drag into
-                        // the pane it is covering.
                         if let Some(plan) = &hud_plan {
                             let r = plan.rect;
                             let on_panel = me.column >= r.x
@@ -1417,21 +950,11 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                         let chrome = chrome_rows(&cfg);
                         let views =
                             focused_pane_views_with_chrome(&layout, cols, rows, 0, true, chrome);
-                        // A drag that wanders outside the pane (or off-screen)
-                        // must still extend and finish the selection, exactly as
-                        // it does in a browser or a native terminal. So resolve
-                        // the target against the *owning* pane of a live drag
-                        // first, clamping the point to that pane's rect, and only
-                        // fall back to "whatever pane is under the cursor" when no
-                        // drag is in flight.
                         let hit = selection
                             .filter(|s| s.dragging)
                             .and_then(|s| clamped_pane_point(&views, s.pane, me.column, me.row))
                             .or_else(|| pane_at(&views, me.column, me.row));
                         let mut handled = false;
-                        // Peek slivers are hints, not interactive text: a click
-                        // should focus the neighbour (like clicking a tab edge),
-                        // never start a selection or forward mouse to the child.
                         let hit_is_peek = hit
                             .and_then(|(pid, _, _)| {
                                 views.iter().find(|v| v.pid == pid).map(|v| v.peek)
@@ -1448,15 +971,12 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                     }
                                 }
                             }
-                            // Never start a drag, never forward to child.
                             handled = true;
                         } else if let Some((pid, gx, gy)) = hit {
                             let child_wants_mouse = panes
                                 .get(&pid)
                                 .map(|p| p.grid.wants_mouse())
                                 .unwrap_or(false);
-                            // Once gwae owns a drag, releasing Shift before the
-                            // mouse must not strand it or leak its tail to a child.
                             let continuing_selection = selection
                                 .is_some_and(|s| s.dragging && s.pane == pid)
                                 && matches!(
@@ -1471,11 +991,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                             };
                             match role {
                                 MouseRole::Wheel => {
-                                    // The wheel scrolls the pane under the
-                                    // cursor, not just the focused one: with
-                                    // several panes on screen the cursor is the
-                                    // only sane target, the way a browser or a
-                                    // native terminal behaves.
                                     if let Some(p) = panes.get_mut(&pid) {
                                         if p.grid.alternate_screen() {
                                             let key = wheel_alt_screen_keys(me.kind);
@@ -1493,9 +1008,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                     let point = select::Point::new(gx, gy);
                                     match me.kind {
                                         MouseEventKind::Down(MouseButton::Left) => {
-                                            // Press arms a selection but shows nothing
-                                            // yet: a plain click must clear the old
-                                            // highlight, not paint a one-cell one.
                                             if selection.is_some() {
                                                 dirty = true;
                                             }
@@ -1505,7 +1017,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                                 cursor: point,
                                                 dragging: true,
                                             });
-                                            // Clicking a pane still focuses it.
                                             if focused_pane(&layout) != Some(pid) {
                                                 let v = Viewport::new(cols);
                                                 let f = FollowScroll::default();
@@ -1524,14 +1035,10 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                         MouseEventKind::Up(MouseButton::Left) => {
                                             let Some(s) = selection.as_mut().filter(|s| s.dragging)
                                             else {
-                                                // No live drag: never recopy a stale selection.
                                                 continue;
                                             };
                                             s.cursor = point;
                                             s.dragging = false;
-                                            // A press+release without movement is a
-                                            // plain click, not a selection: drop it so
-                                            // no stray highlight lingers and nothing is copied.
                                             let done = selection.filter(|s| !s.is_empty());
                                             match done {
                                                 Some(s) => {
@@ -1568,13 +1075,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                 dirty = true;
                             }
                             if let Some(p) = panes.get_mut(&pid) {
-                                // A child that asked for mouse reporting owns the
-                                // event, translated into its own grid coordinates,
-                                // so vim/less/jcode behave exactly as they would
-                                // natively. Horizontal flicks never scroll here
-                                // (gwae pans nothing); they forward only when
-                                // the child reports mouse. A finished
-                                // drag-selection never does.
                                 if p.grid.wants_mouse() {
                                     if let Some(bytes) = sgr_mouse_report(&me, gx, gy) {
                                         let _ = p.writer.write_all(&bytes);
@@ -1590,9 +1090,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                         if let Some(measured) = CellPixels::measure() {
                             cell_pixels = measured;
                         }
-                        // A wider terminal shrinks the strip relative to the
-                        // viewport; drop any now-invalid scroll immediately so the
-                        // strip snaps back to full bleed on the next paint.
                         layout.clamp_scrolls(Viewport::new(cols));
                         dirty = true;
                     }
@@ -1601,14 +1098,9 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                         tracing::warn!("event read: {e}");
                     }
                 }
-                // Drain loop polls zero-timeout at top; break when empty.
-                // Continue in handlers now targets 'drain, batching writes.
             }
         }
 
-        // Size all panes, including hidden columns/strips, from logical
-        // geometry. Deferring hidden panes until focus reveals them would
-        // provoke a SIGWINCH redraw and falsely turn an idle `!` into `»`.
         for (pid, size) in pane_grid_sizes(&layout, GridSize { cols, rows }, &cfg) {
             if let Some(p) = panes.get_mut(&pid) {
                 if p.grid.size() != size {
@@ -1616,10 +1108,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                     dirty = true;
                 }
                 p.grid.set_cell_size(cell_pixels.width, cell_pixels.height);
-                // A pane mid-repaint-nudge is deliberately one row taller;
-                // "correcting" it here before the child is scheduled would
-                // collapse the nudge into an unobservable no-op and leave an
-                // adopted pane blank. The restore reasserts the true size.
                 if repaint_restore.covers(pid) {
                     continue;
                 }
@@ -1634,11 +1122,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
             }
         }
 
-        // Treat gwae as an invisible layer for the host title bar: mirror the
-        // focused pane's inner title (set via OSC 0/2 by e.g. jcode) out to the
-        // host terminal, so switching panes updates the outer window/status bar
-        // to the pane you're actually looking at instead of "gwae". Fall back
-        // to a plain gwae label when the focused pane has set no title.
         let effective = focused_pane(&layout)
             .and_then(|pid| panes.get(&pid))
             .map(|p| p.grid.title())
@@ -1652,7 +1135,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
             }
         }
 
-        // Track attention & alt flip for repaint, plus HUD (persist-until-key).
         let now_for_hud = Instant::now();
         if let Some(t) = chord_alt_until {
             if now_for_hud >= t {
@@ -1660,12 +1142,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
             }
         }
         let chord_alt_held = chord_alt_until.is_some();
-        // Bare Option polling: on macOS most terminals never emit a bare Alt
-        // KeyEvent, so `bare_alt_held` alone cannot reveal the HUD. Poll the
-        // system modifier flags directly; this works without REPORT_ALL and
-        // without breaking Hangul IME. Keep the chord timer path as well — it
-        // is still the portable/Linux fallback and the way to keep the HUD up
-        // briefly after a chord on terminals that never send release events.
         let effective_alt_held =
             bare_alt_held || chord_alt_held || (native_modifiers && macos_option_held());
         if effective_alt_held != last_alt_held {
@@ -1674,9 +1150,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
         }
         let show_hud = hud_active;
         let show_center_minimap = effective_alt_held && !hud_active && cfg.minimap.show;
-        // Everything the overlay knows beyond the layout: dev build state.
-        // Built only when the panel is actually up, so a normal frame pays
-        // nothing for it.
         let hud_facts = if show_center_minimap && !show_hud {
             HudFacts {
                 build: {
@@ -1719,9 +1192,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
         } else {
             HudFacts::default()
         };
-        // Geometry is planned once: the panel and click-to-focus all read
-        // the same plan, so a click can never land on a tile the paint put
-        // somewhere else.
         hud_plan = (show_center_minimap && !show_hud)
             .then(|| plan_center_minimap(cols, rows, &layout, &cfg.minimap))
             .flatten();
@@ -1754,30 +1224,13 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
             if let Some(pick) = &dir_pick {
                 draw_dir_picker(&mut frame, cols, rows, pick, &pal);
             }
-            // Topmost: the destructive confirmation must never be obscured by
-            // chrome that happens to be showing when the chord is pressed.
             if quit_confirm {
                 draw_quit_confirm(&mut frame, cols, rows, layout_pane_count(&layout), &pal);
             }
             buf.clear();
             paint(&mut buf, &frame, &last, cols, rows);
-            // Park the real (hidden) host cursor on the focused pane's cursor
-            // cell — the same cursor contract tmux honors. OS input methods
-            // (Hangul, Japanese, Chinese, dead-key accents) anchor the preedit
-            // overlay and the candidate window to the host terminal's actual
-            // cursor position, and screen readers speak the cell under it,
-            // none of which can see what gwae paints. Without this, composing
-            // text renders wherever the last diff run finished (usually the
-            // right edge), breaking the frame and hiding composition from the
-            // typist. Chrome overlays (HUD, pickers, quit confirm) capture
-            // keys anyway, so anchoring under them is harmless.
             let park = host_cursor.filter(|&p| Some(p) != host_cursor_parked);
             if !buf.is_empty() || !host_images.pending.is_empty() || park.is_some() {
-                // Synchronized update (ESC[?2026h/l): the host terminal holds
-                // the screen and applies the whole frame atomically, so a
-                // repaint can never be displayed half-drawn (visible shearing
-                // when a vsync lands mid-write). Terminals that don't support
-                // it ignore the markers.
                 let _ = stdout.write_all(b"\x1b[?2026h");
                 let _ = stdout.write_all(&host_images.pending);
                 let _ = stdout.write_all(&buf);
@@ -1794,9 +1247,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
             dirty = false;
         }
 
-        // Reconcile PTYs with the layout *after* the frame is on screen:
-        // the openpty+fork cost lands behind the paint, not in front of it.
-        // The new child's first output re-wakes the loop and paints again.
         if needs_sync {
             needs_sync = false;
             if let Err(e) = sync_panes(
@@ -1812,10 +1262,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                 tracing::error!("sync panes: {e}");
             }
             pending_focused_cwd = None;
-            // Closed panes leave retained (hidden-cache) textures behind in
-            // the host; free them now that the pane set is reconciled. The
-            // deletes are written directly: `pending` belongs to the frame
-            // cycle and is cleared by the next `begin()`.
             if host_kitty_graphics {
                 let live: std::collections::HashSet<u64> = panes.keys().copied().collect();
                 let deletes = host_images.retain_panes(&live);
@@ -1827,13 +1273,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
         }
     }
 
-    // Teardown: kill all panes, leave raw mode & alternate screen.
-    //
-    // Final session snapshot first, while the children are still alive and
-    // their cwds still readable. Every quit is a saved quit: ⌥+Shift+q,
-    // last pane exiting, either way the next launch resumes. A session the
-    // user emptied on purpose (no panes left) clears the file instead, so
-    // quitting out of everything does not resurrect a ghost strip.
     if let Some(path) = session_path.as_deref().filter(|_| !session_ended) {
         if layout.panes.is_empty() {
             crate::session::discard(path);
@@ -1849,9 +1288,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
     for p in panes.values_mut() {
         kill_pane_tree(&mut p.child);
     }
-    // Anything registered but no longer in `panes` (a pane dropped from the
-    // map without going through `kill_pane_tree`) is caught here, so the
-    // process leaves nothing behind.
     crate::reap::reap_all();
     let _ = stdout.write_all(&host_images.clear());
     restore_terminal(&mut stdout, kitty_keyboard);
@@ -1866,8 +1302,6 @@ mod tests {
     #[cfg(unix)]
     use crate::theme::Palette;
 
-    /// `startup_command` is spawned via execvp, so a configured `~` must be
-    /// expanded here or `yazi ~` opens a directory literally named `~`.
     #[test]
     fn configured_command_tildes_expand_to_home() {
         let home = crate::config::home_dir().unwrap();
@@ -1877,18 +1311,10 @@ mod tests {
             expand_cmd_tildes("yazi ~/git"),
             format!("yazi {}", home.join("git").to_string_lossy())
         );
-        // Not a leading tilde: passed through untouched.
         assert_eq!(expand_cmd_tildes("echo a~b"), "echo a~b");
         assert_eq!(expand_cmd_tildes("yazi"), "yazi");
     }
 
-    /// End-to-end acceptance for the quarter-pane overflow fix: four real PTY
-    /// children, one per quarter column, rendered by `render_frame` at 342 cols
-    /// (the reported failure width, not divisible by 4). Every screen cell up to
-    /// and including the rightmost column must show the pane that owns it, with
-    /// pane content never spilling past a column boundary or the screen edge.
-    // Spawns a real `sh` in a PTY: unix-only (Windows has no sh, and
-    // the spawn hangs the suite rather than failing fast).
     #[cfg(unix)]
     #[test]
     fn four_quarter_panes_render_to_screen_edge_e2e() {
@@ -1912,8 +1338,6 @@ mod tests {
             .expect("ranges for the four-quarter row");
         assert_eq!(ranges.last().unwrap().1, cols as u32);
 
-        // Spawn one real child per pane at its *logical grid* width (what
-        // the PTY will be told), each filling a line with its letter.
         let views = focused_pane_views(&layout, cols, rows, 0, true);
         let grid_w = |i: usize| {
             views
@@ -1943,7 +1367,6 @@ mod tests {
             .expect("spawn pane");
             panes.insert(*pid, pane);
         }
-        // Feed PTY output until every pane's first row is fully painted.
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while std::time::Instant::now() < deadline {
             let done = pids.iter().enumerate().all(|(i, pid)| {
@@ -1979,11 +1402,7 @@ mod tests {
             &crate::config::Minimap::default(),
             None,
         );
-        // The first content row shows each pane's letter across its grid
-        // width starting inside the frame: the frame owns the boundary cells,
-        // content never bleeds past them, every grid cell is actually
-        // paintable on screen, and the rightmost column reaches the edge.
-        let row1 = cols as usize; // screen row 1: the first content row
+        let row1 = cols as usize;
         for (i, v) in views.iter().enumerate() {
             assert!(
                 v.grid_cols <= v.rect.w,
@@ -2014,13 +1433,6 @@ mod tests {
         }
     }
 
-    /// Live-PTY proof that pane 4 wraps exactly at its paintable width: a
-    /// widened last column gets a 38-cell grid (80 cols, half width, minus
-    /// both frame cells), so a 38-char line fills exactly one emulator row.
-    /// The old 39-cell sizing wrapped one cell past the visible rect and the
-    /// 39th character of every soft-wrapped line vanished under the frame.
-    // Spawns a real `sh` in a PTY: unix-only (Windows has no sh, and
-    // the spawn hangs the suite rather than failing fast).
     #[cfg(unix)]
     #[test]
     fn widened_last_pane_wraps_at_logical_width_e2e() {
@@ -2038,7 +1450,6 @@ mod tests {
             layout.add_column(row, Width::Preset(Preset::Quarter), vec![p]);
             pids.push(p);
         }
-        // Widen pane 4 to half (quarter -> third -> half).
         layout.focus.column = 3;
         let vp = Viewport::new(cols);
         for _ in 0..2 {
@@ -2054,8 +1465,6 @@ mod tests {
             v.rect.w
         );
 
-        // Print exactly 38 chars with no trailing newline, then check the
-        // emulator wrapped (or not) at the live grid width.
         let (tx, rx) = channel::<PaneMsg>();
         let cmd = format!("sh -c \"printf '%s' {}\"", "D".repeat(v.grid_cols as usize));
         let pane = spawn_pane(
@@ -2111,15 +1520,6 @@ mod tests {
         }
     }
 
-    /// Acceptance for scroll-state paint stability (the user-visible bug: "grids
-    /// are painted slightly differently across different scroll states despite
-    /// identical panes"). Eight identical quarter columns of real PTY panes at
-    /// 342 cols (not divisible by 4, the width where absolute-rounded boundaries
-    /// wobble by one cell between stops). Walking focus across the whole strip in
-    /// the skeleton renderer, the x-positions of the vertical frame edges painted
-    /// on a mid-strip row must be identical in every frame.
-    // Spawns a real `sh` in a PTY: unix-only (Windows has no sh, and
-    // the spawn hangs the suite rather than failing fast).
     #[cfg(unix)]
     #[test]
     fn identical_grids_paint_identically_across_scroll_states_e2e() {
@@ -2138,8 +1538,6 @@ mod tests {
             layout.add_column(row, Width::Preset(Preset::Quarter), vec![p]);
             pids.push(p);
         }
-        // Real PTY children (sleeping shells: content is irrelevant, the frame
-        // geometry is what must not wobble).
         let (tx, _rx) = channel::<PaneMsg>();
         let mut panes: HashMap<PaneId, PtyPane> = HashMap::new();
         for pid in &pids {
@@ -2160,8 +1558,6 @@ mod tests {
         let vp = Viewport::new(cols);
         let f = FollowScroll::default();
         let mut out = Vec::new();
-        // Frames are thin box-drawing glyphs; the vertical edges (`│`) crossing a
-        // mid-strip row mark every column boundary on screen.
         let mut boundary_sets: Vec<(i32, Vec<u16>)> = Vec::new();
         let mut paint = |layout: &Layout, panes: &mut HashMap<PaneId, PtyPane>| -> Vec<u16> {
             render_frame(
@@ -2180,8 +1576,6 @@ mod tests {
                 .filter(|x| out[y * cols as usize + *x as usize].ch == '│')
                 .collect()
         };
-        // Walk focus right across the whole strip, painting at every stop, then
-        // back left (reverse stops can differ from forward ones).
         let mut boundary_scroll = 0;
         boundary_sets.push((boundary_scroll, paint(&layout, &mut panes)));
         for _ in 0..n - 1 {
@@ -2192,8 +1586,6 @@ mod tests {
             boundary_scroll = layout.apply(Action::FocusLeft, vp, f).unwrap();
             boundary_sets.push((boundary_scroll, paint(&layout, &mut panes)));
         }
-        // Every painted frame shows the same vertical-edge skeleton: the grid
-        // never shifts by a cell between scroll states.
         let first = &boundary_sets[0].1;
         assert!(
             !first.is_empty(),
@@ -2205,7 +1597,6 @@ mod tests {
                 "grid boundaries moved at scroll={scroll}: {set:?} != {first:?}"
             );
         }
-        // Distinct scroll stops were actually exercised (not one static frame).
         let stops: std::collections::HashSet<i32> = boundary_sets.iter().map(|(s, _)| *s).collect();
         assert!(
             stops.len() >= 4,

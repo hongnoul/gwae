@@ -1,14 +1,3 @@
-//! Parse and comment-preserving edit of kitty's `key value` config format.
-//!
-//! kitty's format is whitespace-separated, one setting per line, `#`
-//! comments, last assignment wins. This module reads one key and writes one
-//! key without disturbing anything else, mirroring what
-//! `agent::set_scalar_text` does for gwae's own TOML.
-
-/// Read one `key value` setting out of a kitty config's text.
-///
-/// The last assignment wins, matching kitty's own precedence. Commented
-/// lines and bare keys with no value are ignored.
 pub fn get(text: &str, key: &str) -> Option<String> {
     let mut found = None;
     for line in text.lines() {

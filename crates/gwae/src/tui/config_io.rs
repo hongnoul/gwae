@@ -1,5 +1,3 @@
-//! Config file writes + hot-reload exec (verbatim move from `tui/mod.rs`).
-
 #[cfg(unix)]
 use std::collections::HashMap;
 #[cfg(unix)]
@@ -13,11 +11,6 @@ use gwae_term::TermGrid;
 #[cfg(unix)]
 use super::pty::PtyPane;
 
-/// Persist the picked spawn directory as `agent_dir` in the config file.
-///
-/// Reuses the agent gateway's comment-preserving rewrite, so saving a
-/// directory from the picker cannot reformat a hand-written config or drop
-/// its comments the way a parse/serialize round trip would.
 pub(crate) fn write_agent_dir(path: &std::path::Path, dir: &str) -> Result<(), String> {
     let text = std::fs::read_to_string(path).unwrap_or_default();
     let out =
@@ -28,10 +21,6 @@ pub(crate) fn write_agent_dir(path: &std::path::Path, dir: &str) -> Result<(), S
     std::fs::write(path, out).map_err(|e| e.to_string())
 }
 
-/// Persist the picked spawn directory as `agent_dir`.
-///
-/// The `harness` argument is accepted and ignored: per-harness spawn dirs
-/// were removed, so every pick lands in the one `agent_dir` key.
 pub(crate) fn write_harness_dir(
     path: &std::path::Path,
     _harness: &str,
@@ -40,8 +29,6 @@ pub(crate) fn write_harness_dir(
     write_agent_dir(path, dir)
 }
 
-/// Collect the state the next image of gwae needs, then replace this process
-/// with it. Returns only on failure, in which case this image carries on.
 #[cfg(unix)]
 pub(crate) fn perform_reload(
     layout: &Layout,
@@ -68,7 +55,6 @@ pub(crate) fn perform_reload(
             rows,
         });
     }
-    // Stable order so the new image rebuilds panes deterministically.
     handover_panes.sort_by_key(|p| p.id);
     let handover = crate::reload::Handover {
         layout: layout.clone(),

@@ -1,27 +1,15 @@
-//! Overlays: spawn-dir picker, quit confirm.
-
 use gwae_term::{CColor, Cell};
 
 use crate::theme::Palette;
 
-/// Live state of the `⌥+d` spawn-directory picker.
-///
-/// Adds a typed filter, because the candidate list is dozens of repos.
-/// `s` writes the highlighted directory back to the config
-/// file, which is the difference between "this session" and "from now on".
 pub(crate) struct DirPicker {
     pub(crate) all: Vec<crate::spawndir::Candidate>,
     pub(crate) query: String,
     pub(crate) sel: usize,
-    /// Harness this picker is editing (e.g. "jcode"), empty when no harness.
     pub(crate) harness_label: String,
 }
 
 impl DirPicker {
-    /// When the query itself expands to an existing directory, offer it as the
-    /// top candidate (`typed`). This is what makes `~/` + Enter resolve to `$HOME`
-    /// instead of to the top fuzzy match, and in general lets the user type any
-    /// valid path (including one outside the discovered set) and pick it.
     pub(crate) fn typed_candidate(&self) -> Option<crate::spawndir::Candidate> {
         let q = self.query.trim();
         if q.is_empty() {
@@ -41,9 +29,6 @@ impl DirPicker {
     pub(crate) fn shown(&self) -> Vec<crate::spawndir::Candidate> {
         let mut base = crate::spawndir::filter(&self.all, &self.query);
         if let Some(typed) = self.typed_candidate() {
-            // De-duplicate: if the typed path is already in the filtered list
-            // (e.g. query "~" already contains the "home" candidate), move it to
-            // the top so a literal path always wins over a fuzzy match.
             let t = &typed.path;
             if let Some(pos) = base.iter().position(|c| &c.path == t) {
                 base.remove(pos);
@@ -55,8 +40,6 @@ impl DirPicker {
     pub(crate) fn current(&self) -> Option<crate::spawndir::Candidate> {
         self.shown().get(self.sel).cloned()
     }
-    /// Move the highlight, clamped to the filtered list, wrapping at either
-    /// end so a long repo list is reachable from both directions.
     pub(crate) fn step(&mut self, d: i32) {
         let n = self.shown().len();
         if n == 0 {
@@ -68,10 +51,6 @@ impl DirPicker {
     }
 }
 
-/// Draw the spawn-directory picker: the filter line, the matching directories
-/// with the selection highlighted, and the key legend.
-///
-/// A directory does not repaint the screen, so this panel shows the list.
 pub(crate) fn draw_dir_picker(
     out: &mut [Cell],
     cols: u16,
@@ -81,16 +60,11 @@ pub(crate) fn draw_dir_picker(
 ) {
     let shown = pick.shown();
     let rows_shown = shown.len().clamp(1, 10);
-    // Title names the harness so the user knows which agent the picked
-    // directory will apply to. Plain "spawn dir:" when no harness is set.
     let title = if pick.harness_label.is_empty() {
         format!(" spawn dir: {}_ ", pick.query)
     } else {
         format!(" spawn dir [{}]: {}_ ", pick.harness_label, pick.query)
     };
-    // The save key is the *chord*, not a bare `s`: every printable key types
-    // into the filter, so advertising `s` would tell the user to type a
-    // letter that filters instead of saving.
     let help = format!(
         " ↑/↓·⌃/⌥+j/k pick   ⏎ session   {} save to config   esc cancel ",
         crate::keys::chord("s")
@@ -102,7 +76,6 @@ pub(crate) fn draw_dir_picker(
         .map(|c| c.label.chars().count() + c.origin.chars().count() + 4)
         .max()
         .unwrap_or(0);
-    // A long discovered or typed path must not make the whole picker vanish.
     let bw = (widest.max(title.chars().count()).max(help.chars().count()) + 2)
         .min((cols as usize).saturating_sub(2));
     let bh = rows_shown + 4;
@@ -149,9 +122,6 @@ pub(crate) fn draw_dir_picker(
     edge(ox, oy + bh - 1, '╰');
     edge(ox + bw - 1, oy + bh - 1, '╯');
 
-    // A free function rather than a closure: the selection highlight below
-    // also needs `&mut out`, and a capturing closure would hold the borrow
-    // for the whole body.
     #[allow(clippy::too_many_arguments)]
     fn text(
         out: &mut [Cell],
@@ -203,8 +173,6 @@ pub(crate) fn draw_dir_picker(
             false,
         );
     }
-    // Scroll the window so the selection is always on screen, even when the
-    // filter leaves more matches than the panel can hold.
     let first = pick.sel.saturating_sub(rows_shown.saturating_sub(1));
     for (i, c) in shown.iter().skip(first).take(rows_shown).enumerate() {
         let y = oy + 2 + i;
@@ -227,8 +195,6 @@ pub(crate) fn draw_dir_picker(
         }
         let ow = c.origin.chars().count();
         let at = ox + bw - 2 - ow.min(bw.saturating_sub(4));
-        // Reserve the origin column and keep the end of the path, where the
-        // directory name lives. Only the display is shortened, never c.path.
         let label_width = at.saturating_sub(ox + 3);
         let label_len = c.label.chars().count();
         let label = if label_width == 0 {
@@ -261,12 +227,6 @@ pub(crate) fn draw_dir_picker(
     );
 }
 
-/// Centered disclaimer for the force-quit chord (`⌥+Shift+q`).
-///
-/// Quitting kills every pane and everything running in them, which is the one
-/// irreversible thing gwae can do, so the chord opens this overlay instead
-/// of exiting outright: it names the cost (how many panes die) and requires a
-/// second, deliberate keystroke.
 pub(crate) fn draw_quit_confirm(
     out: &mut [Cell],
     cols: u16,
@@ -312,8 +272,6 @@ pub(crate) fn draw_quit_confirm(
             }
         }
     }
-    // Border and title use the accent like other overlays; the destructive
-    // intent is carried by the title and warning text, not by color.
     let mut edge = |x: usize, y: usize, ch: char| {
         if let Some(c) = out.get_mut(y * cols as usize + x) {
             c.ch = ch;
@@ -402,10 +360,6 @@ mod tests {
 
     #[test]
     fn force_quit_chord_arms_a_centered_disclaimer() {
-        // The chord itself must still decode as Quit (the run loop turns that
-        // into "arm the overlay"), and the overlay must actually paint a
-        // centered, framed box that names the cost in the user's own key
-        // vocabulary. A quit that exits without this box is the bug.
         let ev = KeyEvent::new(KeyCode::Char('q'), KeyModifiers::ALT | KeyModifiers::SHIFT);
         assert_eq!(handle_key(&ev), Some(Cmd::Quit));
 
@@ -439,10 +393,6 @@ mod tests {
             lines.iter().any(|s| s.contains("esc cancels")),
             "disclaimer says how to back out, got {lines:?}"
         );
-        // Framed and centered: corners exist, and the painted rows sit around
-        // the middle of the screen rather than at an edge. The panel fill
-        // uses the terminal-native surface (Default), so painted rows are
-        // detected by glyphs, not by background color.
         let painted: Vec<usize> = (0..rows as usize)
             .filter(|y| (0..cols as usize).any(|x| out[y * cols as usize + x].ch != ' '))
             .collect();
@@ -455,7 +405,6 @@ mod tests {
             painted.first().is_some_and(|f| *f < mid) && painted.last().is_some_and(|l| *l > mid),
             "disclaimer straddles the screen center, painted {painted:?}"
         );
-        // Singular/plural, because "1 panes" reads like a bug in a warning.
         let mut one = vec![Cell::default(); cols as usize * rows as usize];
         draw_quit_confirm(&mut one, cols, rows, 1, &pal);
         let text: String = one.iter().map(|c| c.ch).collect();
@@ -463,8 +412,6 @@ mod tests {
             text.contains("1 pane will be killed"),
             "singular pane count"
         );
-        // Too small to render honestly: paint nothing rather than a clipped
-        // warning the user cannot read.
         let mut tiny = vec![Cell::default(); 10 * 4];
         draw_quit_confirm(&mut tiny, 10, 4, 3, &pal);
         assert!(

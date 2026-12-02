@@ -1,38 +1,12 @@
-//! macOS fullscreen keyboard-focus repair, per terminal.
-//!
-//! The bug: a terminal in *native* fullscreen owns its own macOS Space.
-//! Returning to that Space re-activates the app and restores the window as
-//! `AXMain`, but macOS does not always send `windowDidBecomeKey:`, so the
-//! terminal's windowing layer believes nothing is focused and drops every
-//! keystroke until the user clicks. gwae never sees the keys; they die
-//! between macOS and the terminal.
-//!
-//! Two durable fixes, in preference order:
-//!
-//! 1. The `com.gwae.focus-fix` LaunchAgent (`scripts/macos/`): a small
-//!    Swift daemon that watches for Ghostty activation / Space changes and
-//!    re-asserts key focus via Ghostty's AppleScript `focus` verb. Native
-//!    fullscreen keeps its own Space, swipe, and animations.
-//! 2. The terminal's *non-native* fullscreen so the window never moves to
-//!    its own Space and the buggy return path never runs. No daemon, but no
-//!    swipe or Space isolation either.
-//!
-//! This stage detects the terminal, checks its config, checks whether the
-//! daemon is loaded, and reports the exact next step. It never writes
-//! another program's config file.
-
 use super::super::{Ctx, SetupStage, StageKind};
 use crate::setup::setup_support::{embed, ghostty_conf, kitty_conf, terminal};
 
-/// Launchd label for the rekey daemon.
 pub const FOCUS_DAEMON_LABEL: &str = "com.gwae.focus-fix";
 
-/// Where the compiled daemon lives. Public so `uninstall` can sweep it.
 pub fn daemon_binary_path() -> Option<std::path::PathBuf> {
     embed::focus_binary_path()
 }
 
-/// Where the LaunchAgent plist lives. Public so `uninstall` can sweep it.
 pub fn daemon_plist_path() -> Option<std::path::PathBuf> {
     let home = std::env::var_os("HOME")?;
     Some(
@@ -42,8 +16,6 @@ pub fn daemon_plist_path() -> Option<std::path::PathBuf> {
     )
 }
 
-/// Boot out the loaded LaunchAgent, if any. Best-effort: uninstall must not
-/// fail because launchctl did.
 pub fn daemon_bootout() {
     let _ = std::process::Command::new("launchctl")
         .args([
@@ -56,28 +28,18 @@ pub fn daemon_bootout() {
         .status();
 }
 
-/// Stage for the `focus` doctor line.
 pub struct FocusStage;
 
-/// What the probe learned: which terminal, its fullscreen setting, and
-/// whether the rekey daemon covers native fullscreen.
 enum Probe {
-    /// Not macOS: the main-vs-key Space bug does not exist.
     NotMacos,
-    /// Ghostty: the setting's current effective value (None = unset =
-    /// native) plus whether the rekey daemon is loaded and its binary
-    /// exists.
     Ghostty {
         setting: Option<String>,
         daemon: bool,
     },
-    /// kitty, with the setting's current effective value (None = unset).
     Kitty(Option<String>),
-    /// Some other terminal: nothing actionable to say.
     Unknown,
 }
 
-/// True when the LaunchAgent is loaded and its binary exists.
 fn daemon_ready() -> bool {
     let loaded = std::process::Command::new("launchctl")
         .args(["list", FOCUS_DAEMON_LABEL])
@@ -119,13 +81,10 @@ impl FocusStage {
         Probe::Unknown
     }
 
-    /// True when the setting is one of ghostty's non-native spellings.
     fn ghostty_non_native(setting: &Option<String>) -> bool {
         matches!(setting.as_deref(), Some("true") | Some("visible-menu"))
     }
 
-    /// True when the terminal will keep keyboard focus across fullscreen
-    /// Space switches. `Unknown` is healthy: no advice beats wrong advice.
     fn healthy(p: &Probe) -> bool {
         match p {
             Probe::NotMacos | Probe::Unknown => true,
@@ -156,7 +115,6 @@ impl SetupStage for FocusStage {
                 } else if *daemon {
                     "ghostty native fullscreen + focus daemon loaded [ok]".into()
                 } else {
-                    // Unreachable: healthy with native setting means daemon.
                     "ghostty native fullscreen [ok]".into()
                 }
             }
@@ -194,16 +152,6 @@ impl SetupStage for FocusStage {
         }
     }
 
-    /// Compile the daemon from the embedded source, write the plist with
-    /// the absolute binary path, and load it. The daemon binary and plist
-    /// are gwae's own install artifacts under `$HOME`; ghostty's config is
-    /// never touched.
-    ///
-    /// Redirected `HOME`s (tests, sandboxes) resolve the binary into the
-    /// sandbox but `launchctl bootstrap gui/<uid>` loads into the real GUI
-    /// session, so installing from a sandbox would repoint the user's live
-    /// daemon at a temp path. Refuse there: the doctor line already names
-    /// the manual steps, and a sandboxed load is never what was asked.
     fn apply(&self, _ctx: &Ctx, _yes: bool) -> Vec<String> {
         if Self::healthy(&Self::probe()) {
             return Vec::new();
@@ -280,7 +228,6 @@ impl SetupStage for FocusStage {
                 bin.display()
             )]
         } else {
-            // Older launchctl path for compat.
             let legacy = std::process::Command::new("launchctl")
                 .args(["load", "-w", &plist.display().to_string()])
                 .stdin(std::process::Stdio::null())
@@ -305,9 +252,7 @@ impl SetupStage for FocusStage {
     }
 }
 
-/// Current user's uid for `launchctl bootstrap gui/<uid>`.
 fn users_uid() -> u32 {
-    // `id -u` is universal on macOS; fall back to 501 (first admin user).
     std::process::Command::new("id")
         .arg("-u")
         .output()
@@ -328,14 +273,10 @@ mod tests {
         }
     }
 
-    /// The advice is inverted per terminal (ghostty wants non-native = true,
-    /// kitty wants traditional = yes); pin both so a refactor cannot swap
-    /// them and tell a user to set the wrong key.
     #[test]
     fn healthy_reads_each_terminals_own_vocabulary() {
         assert!(FocusStage::healthy(&ghostty(Some("true"), false)));
         assert!(FocusStage::healthy(&ghostty(Some("visible-menu"), false)));
-        // Native fullscreen is healthy only with the rekey daemon loaded.
         assert!(FocusStage::healthy(&ghostty(Some("false"), true)));
         assert!(FocusStage::healthy(&ghostty(None, true)));
         assert!(!FocusStage::healthy(&ghostty(Some("false"), false)));
@@ -344,18 +285,12 @@ mod tests {
         assert!(!FocusStage::healthy(&Probe::Kitty(None)));
     }
 
-    /// A machine gwae cannot advise must read healthy: a red doctor line
-    /// with no actionable step is noise that trains users to ignore doctor.
     #[test]
     fn unknown_and_non_macos_are_healthy() {
         assert!(FocusStage::healthy(&Probe::Unknown));
         assert!(FocusStage::healthy(&Probe::NotMacos));
     }
 
-    /// A redirected HOME (tests, sandboxes) must never repoint the live
-    /// daemon: `launchctl bootstrap gui/<uid>` escapes the sandbox into the
-    /// real GUI session, which is how a proof run hijacked the device's
-    /// daemon to a temp path.
     #[test]
     fn apply_refuses_a_test_home() {
         std::env::set_var("GWAE_SETUP_TEST", "1");
@@ -367,8 +302,6 @@ mod tests {
         };
         let out = FocusStage.apply(&ctx, true);
         std::env::remove_var("GWAE_SETUP_TEST");
-        // Healthy hosts no-op (empty vec); unhealthy hosts must refuse, not
-        // install. Either way no LaunchAgent load is attempted.
         assert!(
             out.is_empty() || out.iter().any(|l| l.contains("refusing")),
             "apply under GWAE_SETUP_TEST must refuse or no-op, got {out:?}"

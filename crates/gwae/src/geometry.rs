@@ -1,7 +1,3 @@
-//! Pixel metrics belong to the host's font, not to a pane's character count.
-//! Preserve them when creating/resizing child PTYs so image applications can
-//! measure their drawable area without querying the outer terminal directly.
-
 use crossterm::terminal::{window_size, WindowSize};
 use portable_pty::PtySize;
 
@@ -17,16 +13,12 @@ impl CellPixels {
     }
 
     fn from_window(size: WindowSize) -> Option<Self> {
-        // Some terminals/platforms only provide rows and columns. Unknown is
-        // zero, never an invented font size. Ignore partial/invalid reports.
         let width = size.width.checked_div(size.columns)?;
         let height = size.height.checked_div(size.rows)?;
         (width > 0 && height > 0).then_some(Self { width, height })
     }
 
     pub fn for_grid(self, cols: u16, rows: u16) -> Self {
-        // winsize and terminal-core size replies use u16 products. Clamp the
-        // cell metric first, keeping the ioctl and escape reply consistent.
         Self {
             width: self.width.min(u16::MAX / cols.max(1)),
             height: self.height.min(u16::MAX / rows.max(1)),

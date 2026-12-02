@@ -1,5 +1,3 @@
-//! Clipboard writes: native helpers with OSC 52 fallback.
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CopyOutcome {
     Copied,
@@ -8,10 +6,6 @@ pub enum CopyOutcome {
     Unavailable,
 }
 
-/// Copy only in response to a user selection. Over SSH, local helpers would
-/// write the remote computer's clipboard, so use the host terminal instead.
-///
-/// macOS-only: `pbcopy`, with OSC 52 fallback.
 pub fn copy_to_clipboard(text: &str, output: &mut impl std::io::Write) -> CopyOutcome {
     let helpers: &[(&str, &[&str])] = &[("pbcopy", &[])];
     let remote =
@@ -40,8 +34,6 @@ fn copy_with_helpers(
     }
 }
 
-/// Bound both pipe writes and process exit. A missing display or stalled helper
-/// must not hang the event loop indefinitely, even when text exceeds pipe capacity.
 fn spawn_copy(program: &str, args: &[&str], text: &str) -> bool {
     use std::io::Write;
     use std::process::{Command, Stdio};
@@ -61,7 +53,7 @@ fn spawn_copy(program: &str, args: &[&str], text: &str) -> bool {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let written = stdin.write_all(&bytes).is_ok();
-        drop(stdin); // helpers commit only after EOF
+        drop(stdin);
         let _ = tx.send(written);
     });
     let deadline = Instant::now() + Duration::from_secs(1);
@@ -109,9 +101,6 @@ fn osc52_sequence(text: &str) -> String {
     out
 }
 
-// --- paste ---------------------------------------------------------------
-
-/// The bracketed-paste delimiters (`DECSET 2004`).
 #[cfg(test)]
 mod tests {
     use super::super::selection::{selected_text, Point, Selection};

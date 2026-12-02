@@ -1,18 +1,11 @@
-//! First run, before the TUI opens: with no config file yet, set gwae's
-//! own latency knob silently. There is no interactive step; the first `⌥+;`
-//! asks for the agent command via `gwae agent`. `gwae init` runs the same.
-
 use std::path::Path;
 
 use crate::config::Config;
 
-/// True when this looks like a fresh machine: no config file yet.
 pub fn is_first_run(cfg_path: &Path) -> bool {
     std::fs::metadata(cfg_path).is_err()
 }
 
-/// Tune our own knob when needed (or forced via `gwae init`), then return
-/// the config the TUI should start with. Never prompts.
 pub fn ensure(cfg_path: &Path, force: bool) -> Config {
     if !force && !is_first_run(cfg_path) {
         return Config::load(cfg_path);
@@ -21,8 +14,6 @@ pub fn ensure(cfg_path: &Path, force: bool) -> Config {
     Config::load(cfg_path)
 }
 
-/// Our own latency knob is ours to write: set it silently. macOS and kitty
-/// settings stay visible in `gwae doctor` and `gwae setup`, never here.
 fn tune_latency_silently(cfg_path: &Path) {
     let cfg = Config::load(cfg_path);
     let audit = crate::latency::audit(cfg.input_poll_ms);
@@ -54,9 +45,6 @@ mod tests {
 
     #[test]
     fn non_tty_never_prompts_and_still_tunes_our_knob() {
-        // Piped stdin: ensure() must return without blocking. This test
-        // itself runs with a non-tty stdin under cargo, so it exercises the
-        // silent path directly.
         let dir = std::env::temp_dir().join(format!(
             "gwae-firstrun-silent-{}-{}",
             std::process::id(),

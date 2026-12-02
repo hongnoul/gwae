@@ -133,11 +133,6 @@ fn forwardable(k: &str, v: &str) -> bool {
         && !DROPPED_ENV.contains(&k)
 }
 
-// Typed into the pane's login shell, so the quoting is POSIX single quotes.
-// That is exact for sh, bash, zsh and fish (fish only reinterprets `\\` and
-// `\'` inside single quotes, so an argument containing a backslash can change
-// there), but nushell has no `'\''` escape and will reject arguments that
-// contain a single quote.
 pub(crate) fn shell_quote(arg: &str) -> String {
     format!("'{}'", arg.replace('\'', "'\\''"))
 }
@@ -310,8 +305,6 @@ pub(crate) fn choose_target(
     if let Some(sock) = env(SOCKET_ENV) {
         return Ok(PathBuf::from(sock));
     }
-    // jcode runs spawn hooks from its shared server, which does not inherit
-    // the requesting client's GWAE_SOCKET, so it forwards it under this name.
     if let Some(sock) = env(CLIENT_SOCKET_ENV) {
         return Ok(PathBuf::from(sock));
     }

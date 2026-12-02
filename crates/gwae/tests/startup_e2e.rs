@@ -1,12 +1,3 @@
-//! End-to-end: the launch-time config keys `startup_command` and
-//! `startup_hud`, driven through a real PTY running the real binary.
-//!
-//! Both keys are only observable at init: `startup_command` decides what the
-//! very first pane execs (instead of a shell), and
-//! `startup_hud` decides whether the cheat-sheet flashes before the user has
-//! pressed anything. Neither can be seen from a unit test of the config, so
-//! these tests read the bytes the binary actually paints on its first frames.
-
 #![cfg(unix)]
 
 use gwae_term::{Size, TermGrid, Vt100Grid};
@@ -25,8 +16,6 @@ struct Session {
 }
 
 impl Session {
-    /// Launch `gwae` with no subcommand (so nothing more specific than the
-    /// config can claim the first pane) in a throwaway HOME/XDG root.
     fn start(config: &str) -> Session {
         static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
         let root = std::env::var_os("JCODE_SCRATCH_DIR")
@@ -39,8 +28,6 @@ impl Session {
         ));
         std::fs::create_dir_all(dir.join("gwae")).expect("temp config dir");
         std::fs::write(dir.join("gwae/gwae.toml"), config).expect("write config");
-        // A stand-in for the configured tool: it announces its own argv, so
-        // the test can tell both *that* it ran and *what* it was handed.
         let stub = dir.join("stub-tool");
         std::fs::write(
             &stub,
@@ -100,7 +87,6 @@ impl Session {
         }
     }
 
-    /// Read for a fixed window, feeding the emulator, and return the screen.
     fn peek(&mut self, ms: u64) -> String {
         let deadline = Instant::now() + Duration::from_millis(ms);
         while Instant::now() < deadline {
@@ -111,7 +97,6 @@ impl Session {
         self.screen.visible_text()
     }
 
-    /// Read (bounded) until the screen satisfies `done`, then return it.
     fn wait_for(&mut self, secs: u64, done: impl Fn(&str) -> bool) -> String {
         let deadline = Instant::now() + Duration::from_secs(secs);
         loop {
@@ -131,16 +116,12 @@ impl Drop for Session {
     }
 }
 
-/// A line of the startup cheat-sheet that nothing else paints.
 fn hud_showing(text: &str) -> bool {
     text.contains("focus left")
 }
 
 #[test]
 fn startup_command_runs_in_pane_one_with_tildes_expanded() {
-    // The configured tool replaces the agent pane, and a configured `~` must
-    // arrive as the home path: panes exec directly, with no shell to expand
-    // it, so an unexpanded `~` would be a literal directory name.
     let mut s = Session::start("startup_command = \"stub-tool ~\"\n");
     let text = s.wait_for(15, |t| t.contains("STUBTOOL"));
     assert!(
@@ -148,8 +129,6 @@ fn startup_command_runs_in_pane_one_with_tildes_expanded() {
         "configured startup_command owns the first pane; got:\n{text:?}"
     );
     let home = s.dir.display().to_string();
-    // A quarter-width pane wraps the long path across rows, and the chrome
-    // paints a border on each one, so compare with the layout removed.
     let squashed: String = text
         .chars()
         .filter(|c| !c.is_whitespace() && *c != '│')
@@ -162,7 +141,6 @@ fn startup_command_runs_in_pane_one_with_tildes_expanded() {
 
 #[test]
 fn startup_hud_defaults_to_no_launch_cheat_sheet() {
-    // Default: a clean first screen, with no key pressed to dismiss it.
     let mut s = Session::start("startup_command = \"stub-tool\"\n");
     let text = s.wait_for(15, |t| t.contains("STUBTOOL"));
     assert!(
@@ -173,9 +151,6 @@ fn startup_hud_defaults_to_no_launch_cheat_sheet() {
 
 #[test]
 fn startup_hud_true_shows_the_cheat_sheet() {
-    // The control for the test above: with the opt-in the flash appears, so a
-    // passing suppression test cannot be a false positive from the HUD having
-    // been removed or renamed.
     let mut s = Session::start("startup_hud = true\nstartup_command = \"stub-tool\"\n");
     let text = s.wait_for(15, hud_showing);
     assert!(
@@ -186,11 +161,6 @@ fn startup_hud_true_shows_the_cheat_sheet() {
 
 #[test]
 fn startup_pane_list_spawns_each_command_at_its_width() {
-    // The init-written shape, with stub commands in both slots so the test
-    // does not depend on which harnesses the host machine has installed:
-    // a quarter-width pane 1 and a half-width pane 2, each running its own
-    // command. Both tools must be on screen at once, the second strictly to
-    // the right of the first at the quarter boundary.
     let mut s = Session::start(
         "startup_hud = false\n\
          [[startup_pane]]\n\
@@ -206,9 +176,6 @@ fn startup_pane_list_spawns_each_command_at_its_width() {
         text.contains("ARGS=[one]") && text.contains("ARGS=[two]"),
         "both startup_pane commands own their panes; got:\n{text:?}"
     );
-    // Column geometry: at 140 cols a quarter pane starts near x=0 and the
-    // half pane starts near x=35. The stub banner prints at its pane's top
-    // left, so each banner's column is its pane's left edge (plus chrome).
     let line = text
         .lines()
         .find(|l| l.contains("ARGS=[one]") && l.contains("ARGS=[two]"))

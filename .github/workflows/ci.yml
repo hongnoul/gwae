@@ -1,7 +1,5 @@
 name: CI
 
-# macOS is the primary platform; Linux and Windows ship binaries via the
-# installer scripts, so all three compile and test here.
 
 on:
   push:
@@ -36,8 +34,6 @@ jobs:
       - name: test
         if: runner.os != 'Windows'
         run: cargo test --workspace
-      # The e2e suites drive real PTYs with unix shells and hang under
-      # ConPTY, so Windows runs the unit tests only.
       - name: test (unit only)
         if: runner.os == 'Windows'
         run: cargo test --workspace --lib --bins

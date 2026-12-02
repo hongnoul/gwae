@@ -1,5 +1,3 @@
-//! Move verbs: drag panes across columns and strips.
-
 use crate::model::Layout;
 use crate::viewport::Viewport;
 use crate::{FollowScroll, LayoutResult};
@@ -53,9 +51,6 @@ impl Layout {
             Some(p + 1)
         };
         let Some(t) = target.filter(|t| *t < panes_len) else {
-            // At the top/bottom of the stack the pane leaves the strip
-            // entirely and lands on the neighboring one, niri-style
-            // "move window to workspace".
             return self.move_pane_across_row(dy, viewport, follow);
         };
         if let Some(row) = self.row_mut(row) {

@@ -1,27 +1,8 @@
-//! `gwae upgrade` must never surprise the machine it runs on.
-//!
-//! The unit tests in `update.rs` pin the pure decisions (which source, which
-//! command). These run the *real binary* against real config files and real
-//! state directories, because the properties that matter here are properties
-//! of the shipped program:
-//!
-//! * a check-only run never executes an upgrade command;
-//! * a binary another package manager owns is never written to;
-//! * `doctor` tells the truth about which route is in effect;
-//! * a config that pins the wrong source is reported, not silently obeyed.
-//!
-//! Every case pins `XDG_CONFIG_HOME` and `XDG_STATE_HOME` at a temp dir, so a
-//! test can never read or write the developer's own gwae state, and sets
-//! `GWAE_NO_UPDATE_CHECK` where the network is not the thing under test.
-
-// Unix-only end to end: every session here drives a real PTY running
-// `sh` syntax (and asserts with unix tooling); Windows has neither.
 #![cfg(unix)]
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// A private config + state directory for one case.
 fn sandbox() -> PathBuf {
     static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
     let dir = std::env::temp_dir().join(format!(
@@ -34,7 +15,6 @@ fn sandbox() -> PathBuf {
     dir
 }
 
-/// Run gwae with `args` in a sandbox, returning `(stdout, stderr, code)`.
 fn run(dir: &Path, config: Option<&str>, args: &[&str]) -> (String, String, i32) {
     if let Some(body) = config {
         std::fs::write(dir.join("config/gwae/gwae.toml"), body).expect("write config");
@@ -61,8 +41,6 @@ fn doctor_reports_how_this_binary_would_upgrade() {
         .lines()
         .find(|l| l.trim_start().starts_with("updates:"))
         .unwrap_or_else(|| panic!("doctor has no updates line:\n{out}"));
-    // The test binary lives under target/, so detection must call it a
-    // checkout - and must therefore refuse to drive the upgrade itself.
     assert!(line.contains("source"), "{line}");
     assert!(
         line.contains("git pull") || line.contains("make install"),
@@ -102,8 +80,6 @@ fn a_pinned_source_is_used_and_shown_as_a_fact_not_a_guess() {
 
 #[test]
 fn a_misspelled_source_is_reported_rather_than_silently_obeyed() {
-    // The whole risk of this feature is running the wrong upgrade command, so
-    // a source we do not understand must be loud, not quietly dropped.
     let dir = sandbox();
     let (out, _, code) = run(&dir, Some("[update]\nsource = \"homebrü\"\n"), &["doctor"]);
     assert_eq!(code, 0, "a bad key must not break doctor");
@@ -120,9 +96,6 @@ fn a_misspelled_source_is_reported_rather_than_silently_obeyed() {
 
 #[test]
 fn an_install_receipt_decides_the_route_over_the_path() {
-    // This is the case the receipt exists for: a binary in a directory whose
-    // path says nothing (or says the wrong thing), where the installer knows
-    // the answer for certain.
     let dir = sandbox();
     let exe = PathBuf::from(env!("CARGO_BIN_EXE_gwae"));
     let bin_dir = exe.parent().expect("bin dir");
@@ -151,9 +124,6 @@ fn an_install_receipt_decides_the_route_over_the_path() {
 
 #[test]
 fn a_receipt_pointing_somewhere_else_does_not_speak_for_this_binary() {
-    // A receipt describes the file the installer wrote. If the running
-    // binary is not that file, obeying the receipt would send the user's
-    // upgrade at a completely different install.
     let dir = sandbox();
     std::fs::write(
         dir.join("state/gwae/install.toml"),
@@ -169,8 +139,6 @@ fn a_receipt_pointing_somewhere_else_does_not_speak_for_this_binary() {
         line.contains("detected from path"),
         "a stale receipt must be ignored, got: {line}"
     );
-    // Ignoring must be loud: the user who sees "detected from path" alone
-    // cannot tell a missing receipt from a receipt for a different install.
     assert!(
         line.contains("/somewhere/else/bin"),
         "the ignored receipt must be named, got: {line}"
@@ -179,9 +147,6 @@ fn a_receipt_pointing_somewhere_else_does_not_speak_for_this_binary() {
 
 #[test]
 fn upgrade_names_the_receipt_it_is_ignoring() {
-    // Same stale-receipt machine as above, but pinned to `unknown` so the run
-    // reaches the refusal branch: the refusal must point at the receipt so the
-    // fix is obvious (reinstall there, move this binary, or pin `source`).
     let dir = sandbox();
     std::fs::write(
         dir.join("state/gwae/install.toml"),
@@ -199,10 +164,6 @@ fn upgrade_names_the_receipt_it_is_ignoring() {
 
 #[test]
 fn upgrade_check_never_runs_an_upgrade_command() {
-    // `--check` is the mode people put in a shell prompt or a cron. It must
-    // be observably read-only. The binary under test is a checkout build, so
-    // the route is a Managed one that cannot run anything at all - and the
-    // run must still succeed and explain itself.
     let dir = sandbox();
     let (out, err, code) = run(&dir, Some("[update]\nsource = \"nix\"\n"), &["upgrade"]);
     assert!(
@@ -214,8 +175,6 @@ fn upgrade_check_never_runs_an_upgrade_command() {
         out.contains("nix flake update") || out.contains("nix profile upgrade"),
         "a Nix install must be handed to Nix: {out}"
     );
-    // Nothing that looks like an install command was executed: the only
-    // mention of one is inside the printed instructions.
     assert!(
         !out.contains("upgraded."),
         "check mode must never report having upgraded: {out}"
@@ -224,9 +183,6 @@ fn upgrade_check_never_runs_an_upgrade_command() {
 
 #[test]
 fn upgrade_refuses_to_guess_when_it_cannot_tell() {
-    // A wrong guess here runs a package-manager command against a machine
-    // that never installed gwae that way. Refusing, and naming the config key
-    // that fixes it, is the only safe answer.
     let dir = sandbox();
     let (out, _, code) = run(&dir, Some("[update]\nsource = \"unknown\"\n"), &["upgrade"]);
     assert_eq!(code, 1, "an unresolvable route is a failure, not a no-op");
@@ -255,20 +211,11 @@ fn the_env_kill_switch_is_visible_in_doctor() {
 
 #[test]
 fn update_is_accepted_as_an_alias_for_upgrade() {
-    // `update` is what half of all users will type first; a "no such
-    // subcommand" error for the feature's own name would be a bad joke.
     let dir = sandbox();
     let (out, _, _) = run(&dir, Some("[update]\nsource = \"nix\"\n"), &["update"]);
     assert!(out.contains("source:  nix"), "{out}");
 }
 
-/// Run gwae with a pretend newer release and a `PATH` whose package managers
-/// are stubs that announce themselves.
-///
-/// This is the only way to exercise the branch that actually *executes*
-/// something, since a real newer release cannot be conjured on demand - and
-/// that branch is precisely the one that can change a user's machine, so
-/// leaving it untested would be leaving the risky half unverified.
 fn run_with_fake_release(
     dir: &Path,
     config: &str,
@@ -304,8 +251,6 @@ fn run_with_fake_release(
 
 #[test]
 fn with_a_newer_release_check_mode_still_runs_nothing() {
-    // The dangerous combination: an upgrade genuinely is available *and* the
-    // package manager is right there on PATH. `--check` must still only talk.
     let dir = sandbox();
     let (out, _, code) = run_with_fake_release(
         &dir,
@@ -325,7 +270,6 @@ fn with_a_newer_release_check_mode_still_runs_nothing() {
 
 #[test]
 fn with_a_newer_release_upgrade_prints_but_never_runs_the_command() {
-    // Check-only by design: even an approved-looking invocation only prints.
     let dir = sandbox();
     let (out, err, code) = run_with_fake_release(
         &dir,
@@ -348,8 +292,6 @@ fn with_a_newer_release_upgrade_prints_but_never_runs_the_command() {
 
 #[test]
 fn with_a_newer_release_a_managed_install_is_still_never_touched() {
-    // A Nix user with brew also installed is the case where a careless
-    // implementation reaches for whatever package manager it can find.
     let dir = sandbox();
     let (out, _, code) =
         run_with_fake_release(&dir, "[update]\nsource = \"nix\"\n", "99.0.0", &["upgrade"]);
@@ -364,8 +306,6 @@ fn with_a_newer_release_a_managed_install_is_still_never_touched() {
 
 #[test]
 fn a_cargo_install_is_upgraded_with_locked_and_force() {
-    // `--locked` keeps the build reproducible and `--force` is what makes
-    // cargo replace an existing binary rather than refusing.
     let dir = sandbox();
     let (out, _, code) = run_with_fake_release(
         &dir,
@@ -383,7 +323,6 @@ fn a_cargo_install_is_upgraded_with_locked_and_force() {
 
 #[test]
 fn the_check_writes_a_cache_so_the_next_session_stays_quiet() {
-    // The daily-cadence promise is only real if the answer is persisted.
     let dir = sandbox();
     let (_, _, _) =
         run_with_fake_release(&dir, "[update]\nsource = \"nix\"\n", "99.0.0", &["upgrade"]);
@@ -391,7 +330,6 @@ fn the_check_writes_a_cache_so_the_next_session_stays_quiet() {
         .expect("the check must record what it found");
     assert!(cache.contains("99.0.0"), "{cache}");
     assert!(cache.contains("last_check"), "{cache}");
-    // And doctor reads it back rather than asking the network again.
     let (out, _, _) = run(&dir, None, &["doctor"]);
     assert!(
         out.contains("99.0.0 available"),
@@ -399,17 +337,6 @@ fn the_check_writes_a_cache_so_the_next_session_stays_quiet() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// The background check on a running session
-// ---------------------------------------------------------------------------
-
-/// The last unproven link: the background check must run in a real session.
-///
-/// Everything above tests the subcommand, which only runs when someone
-/// already suspects there is an update. A running session starts the check
-/// on a background thread; its observable outcome is the cache file that
-/// `gwae doctor` reads back. So this drives a real gwae over a real PTY and
-/// waits for the cache to land on disk.
 #[test]
 #[cfg(unix)]
 fn a_running_session_performs_the_check_and_writes_the_cache() {
@@ -436,7 +363,6 @@ fn a_running_session_performs_the_check_and_writes_the_cache() {
     cmd.env("XDG_CONFIG_HOME", dir.join("config"));
     cmd.env("XDG_STATE_HOME", dir.join("state"));
     cmd.env("TERM", "xterm-256color");
-    // A release that will always be newer than whatever this build is.
     cmd.env("GWAE_UPDATE_LATEST", "99.0.0");
     cmd.arg("run");
     cmd.arg("sleep 60");
@@ -455,9 +381,6 @@ fn a_running_session_performs_the_check_and_writes_the_cache() {
         }
     });
 
-    // Drain output (keeping the PTY alive) until the cache lands or we run
-    // out of patience. The check is asynchronous by design, so this waits
-    // for the file rather than for a fixed delay.
     let cache_path = dir.join("state/gwae/update.toml");
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     while std::time::Instant::now() < deadline {
@@ -472,7 +395,6 @@ fn a_running_session_performs_the_check_and_writes_the_cache() {
     let cache = std::fs::read_to_string(&cache_path)
         .expect("a running session must record what the check found");
     assert!(cache.contains("99.0.0"), "{cache}");
-    // And doctor reads it back, naming this machine's command.
     let (out, _, _) = run(&dir, None, &["doctor"]);
     assert!(
         out.contains("99.0.0 available"),

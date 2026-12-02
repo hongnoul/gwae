@@ -1,12 +1,5 @@
-//! How this gwae would upgrade.
-//!
-//! Worth a line even when everything is fine: "how do I update this" is the
-//! question every Homebrew user asks eventually, and the honest answer
-//! depends on facts (install path, receipt) only the binary itself can see.
-
 use super::super::{Ctx, SetupStage, StageKind};
 
-/// Stage for the `updates` doctor line.
 pub struct UpdatesStage;
 
 impl SetupStage for UpdatesStage {

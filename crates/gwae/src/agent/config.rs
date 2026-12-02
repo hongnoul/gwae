@@ -1,12 +1,3 @@
-//! Config text editing: comment-preserving TOML key writes.
-
-/// Rewrite a top-level key in a config file *without* disturbing anything
-/// else: an existing top-level assignment is replaced in place, otherwise the
-/// line is appended. Comments, key order, and formatting all survive, which a
-/// parse/re-serialize round trip would destroy.
-///
-/// Only a top-level key is touched. Lines inside a `[table]` are skipped, so a
-/// same-named key under some future section can never be clobbered.
 pub fn set_scalar_text(text: &str, key: &str, value: &str) -> String {
     let line = format!("{key} = {value}");
     let mut out: Vec<String> = Vec::new();
@@ -30,8 +21,6 @@ pub fn set_scalar_text(text: &str, key: &str, value: &str) -> String {
         }
     }
     if !replaced {
-        // Append before the first table header if there is one, since a bare
-        // key after `[theme]` would silently become `theme.agent`.
         let at = out
             .iter()
             .position(|l| l.trim_start().starts_with('['))
@@ -44,9 +33,6 @@ pub fn set_scalar_text(text: &str, key: &str, value: &str) -> String {
             out.insert(at, line);
             at
         };
-        // Keep a blank line between the key and a following table header, so
-        // repeated writes cannot glue `key = v` onto `[table]` and make the
-        // file read as if the key were inside it.
         if out.get(at + 1).map(|l| l.trim_start().starts_with('[')) == Some(true) {
             out.insert(at + 1, String::new());
         }
@@ -58,13 +44,10 @@ pub fn set_scalar_text(text: &str, key: &str, value: &str) -> String {
     s
 }
 
-/// [`toml_string`] for callers outside this module (the `⌥+d` picker writes
-/// `agent_dir` through the same comment-preserving path).
 pub fn toml_string_pub(s: &str) -> String {
     toml_string(s)
 }
 
-/// Quote a value as a TOML basic string.
 fn toml_string(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
@@ -84,9 +67,6 @@ fn toml_string(s: &str) -> String {
 mod tests {
     use super::*;
 
-    /// Every rewrite must leave a file that still parses and holds the new
-    /// value: the config is the user's, and a corrupted one is silently
-    /// ignored at startup, which would look like gwae losing settings.
     fn check(before: &str, key: &str, value: &str) -> toml::Value {
         let after = set_scalar_text(before, key, value);
         assert!(
@@ -110,7 +90,6 @@ mod tests {
     fn saving_appends_when_absent_and_stays_above_any_table_header() {
         let before = "startup_panes = 1\n\n[theme]\npreset = \"nord\"\n";
         let after = set_scalar_text(before, "agent_dir", "\"~/b\"");
-        // Must land before `[theme]`, or it would become theme.agent_dir.
         let agent_at = after.find("agent_dir").unwrap();
         let table_at = after.find("[theme]").unwrap();
         assert!(agent_at < table_at, "{after}");
@@ -154,7 +133,6 @@ mod tests {
             set_scalar_text("", "agent_dir", "\"~/b\""),
             "agent_dir = \"~/b\"\n"
         );
-        // And a file without a trailing newline stays valid.
         let v = check("startup_panes = 1", "agent_dir", "\"~/b\"");
         assert_eq!(v["agent_dir"].as_str(), Some("~/b"));
     }

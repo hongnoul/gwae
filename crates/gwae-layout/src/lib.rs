@@ -1,14 +1,3 @@
-//! gwae-layout: the pure, no-I/O core of gwae.
-//!
-//! Implements the infinite 2D grid of strips (ADR-013): rows that are
-//! niri-style horizontal strips of no-shrink columns, stacked infinitely
-//! downward. This crate deliberately depends on nothing but `std` (+ `serde`)
-//! so the whole layout model can be property-tested exhaustively and reused
-//! (e.g. by a future GUI client, or by `jcode-desktop`-style embeddings).
-//!
-//! There is no I/O, no async, no PTY, no terminal emulation here. Those live
-//! in the `gwae` binary and `gwae-term` crate.
-
 pub mod minimap;
 pub mod model;
 pub mod model_serde;
@@ -21,10 +10,8 @@ pub use verbs::Action;
 pub use viewport::{scroll_stops, snap_scroll, FollowScroll, Viewport};
 pub use width::{Preset, Width};
 
-/// A result type shared across the pure core.
 pub type LayoutResult<T> = Result<T, LayoutError>;
 
-/// Errors produced by layout operations on malformed state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LayoutError {
     UnknownRow(RowId),
