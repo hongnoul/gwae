@@ -1,4 +1,4 @@
-use super::pty::spawn_shell_with_input;
+use super::pty::{spawn_shell_with_input, Splash};
 use super::render::chrome_rows;
 use super::*;
 use std::time::Duration;
@@ -8,7 +8,11 @@ const WARM_STARTUP_DELAY: Duration = Duration::from_millis(1500);
 const WARM_REFILL_DELAY: Duration = Duration::from_millis(400);
 const WARM_RETRY_DELAY: Duration = Duration::from_secs(10);
 
+const SPLASH_SETTLE: Duration = Duration::from_millis(1200);
+const SPLASH_VEIL: Duration = Duration::from_secs(10);
+
 struct WarmAgent {
+    born: Instant,
     id: PaneId,
     pane: PtyPane,
     cwd: Option<std::path::PathBuf>,
@@ -347,6 +351,8 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
     let mut warm_next_id: PaneId = WARM_ID_BASE;
     let mut warm_due: Option<Instant> = Some(Instant::now() + WARM_STARTUP_DELAY);
     let mut pane_alias: HashMap<PaneId, PaneId> = HashMap::new();
+    let mut splash: Option<(String, Option<std::path::PathBuf>, std::sync::Arc<Splash>)> = None;
+    let mut cold_agents: Vec<(PaneId, String, Option<std::path::PathBuf>)> = Vec::new();
     let mut repaint_restore = RepaintRestore::default();
     if reloading {
         repaint_restore = nudge_repaint(&mut panes);
@@ -982,10 +988,26 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                             .take_if(|w| w.agent == line && w.cwd == effective_cwd);
                                         if let (Some(pid), Some(w)) = (focused_pane(&layout), ready)
                                         {
+                                            if w.pane.grid.alternate_screen()
+                                                && w.born.elapsed() >= SPLASH_SETTLE
+                                            {
+                                                splash = Some((
+                                                    w.agent.clone(),
+                                                    w.cwd.clone(),
+                                                    std::sync::Arc::new(Splash::capture(
+                                                        &w.pane.grid,
+                                                    )),
+                                                ));
+                                            }
                                             pane_alias.insert(w.id, pid);
                                             panes.insert(pid, w.pane);
                                             tracing::debug!(pid, "adopted prewarmed agent pane");
                                         } else if let Some(pid) = focused_pane(&layout) {
+                                            cold_agents.push((
+                                                pid,
+                                                line.clone(),
+                                                effective_cwd.clone(),
+                                            ));
                                             typeahead.insert(
                                                 pid,
                                                 crate::control::SpawnSpec {
@@ -1372,6 +1394,18 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
             dirty = false;
         }
 
+        if let Some(w) = warm.as_ref() {
+            let stale = splash.as_ref().is_none_or(|(agent, cwd, sp)| {
+                *agent != w.agent || *cwd != w.cwd || sp.size != w.pane.grid.size()
+            });
+            if stale && w.pane.grid.alternate_screen() && w.born.elapsed() >= SPLASH_SETTLE {
+                splash = Some((
+                    w.agent.clone(),
+                    w.cwd.clone(),
+                    std::sync::Arc::new(Splash::capture(&w.pane.grid)),
+                ));
+            }
+        }
         if warm.is_none()
             && cfg.prewarm_agent
             && !needs_sync
@@ -1386,10 +1420,23 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                 hatchery_owner,
             )
             .or_else(|| spawn_dir.clone());
-            let size = focused_pane(&layout)
-                .and_then(|pid| panes.get(&pid))
-                .map(|p| p.grid.size())
-                .unwrap_or(GridSize { cols, rows });
+            let size = {
+                let mut probe = layout.clone();
+                let _ = probe.apply(
+                    Action::SpawnAgent,
+                    Viewport::new(cols),
+                    FollowScroll::default(),
+                );
+                focused_pane(&probe)
+                    .filter(|pid| layout.locate_pane(*pid).is_none())
+                    .and_then(|pid| {
+                        pane_grid_sizes(&probe, GridSize { cols, rows }, &cfg)
+                            .into_iter()
+                            .find(|(p, _)| *p == pid)
+                            .map(|(_, s)| s)
+                    })
+                    .unwrap_or(GridSize { cols, rows })
+            };
             let id = warm_next_id;
             warm_next_id += 1;
             match spawn_shell_with_input(
@@ -1406,6 +1453,7 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                 Ok(pane) => {
                     tracing::debug!(id, "prewarmed agent pane");
                     warm = Some(WarmAgent {
+                        born: Instant::now(),
                         id,
                         pane,
                         cwd,
@@ -1434,6 +1482,20 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                 tracing::error!("sync panes: {e}");
             }
             pending_focused_cwd = None;
+            for (pid, agent, cwd) in cold_agents.drain(..) {
+                let Some((s_agent, s_cwd, sp)) = splash.as_ref() else {
+                    continue;
+                };
+                if *s_agent != agent || *s_cwd != cwd {
+                    continue;
+                }
+                if let Some(p) = panes.get_mut(&pid) {
+                    if p.grid.size() == sp.size && p.veil_until.is_some() {
+                        p.veil_splash = Some(sp.clone());
+                        p.veil_until = Some(Instant::now() + SPLASH_VEIL);
+                    }
+                }
+            }
             if let Some(w) = warm.as_mut() {
                 if !layout.panes.is_empty() && w.agent != agent_line(&cfg.agent) {
                     kill_pane_tree(&mut w.pane.child);

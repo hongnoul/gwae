@@ -345,7 +345,12 @@ pub(crate) fn render_frame_with_images(
                     continue;
                 }
                 let gi = g_start + gx;
-                let mut cell = if image_only {
+                let mut cell = if veiled {
+                    match pane.veil_splash.as_deref() {
+                        Some(sp) if sp.size == pane.grid.size() && gi < g_end => sp.cell(gi, gy),
+                        _ => Cell::default(),
+                    }
+                } else if image_only {
                     Cell::default()
                 } else if gi < g_end {
                     pane.grid.cell(gi, gy)
@@ -828,6 +833,7 @@ pub(crate) mod tests {
             image_view: None,
             promote_streak: 0,
             veil_until: Some(std::time::Instant::now() + std::time::Duration::from_secs(60)),
+            veil_splash: None,
         };
         feed_pane_output(&mut pane, b"jcode\r\n$ jcode", true, true);
         let mut panes = HashMap::from([(pid, pane)]);
@@ -891,6 +897,7 @@ pub(crate) mod tests {
             image_view: None,
             promote_streak: 0,
             veil_until: None,
+            veil_splash: None,
         };
         feed_pane_output(&mut pane, b"\x1b[4;4Hab", true, true);
         assert_eq!(pane.grid.cursor_position(), (3, 5));
@@ -983,6 +990,7 @@ pub(crate) mod tests {
             image_view: None,
             promote_streak: 0,
             veil_until: None,
+            veil_splash: None,
         };
         let mut bytes =
             format!("\x1b[?25l\x1b_Ga=T,U=1,q=2,i=7,p=1,f=24,s=1,v=1,c={gc},r={gr};AQID\x1b\\")
@@ -1073,6 +1081,7 @@ pub(crate) mod tests {
             image_view: None,
             promote_streak: 0,
             veil_until: None,
+            veil_splash: None,
         };
         feed_pane_output(
             &mut pane,

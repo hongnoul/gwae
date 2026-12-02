@@ -97,6 +97,33 @@ pub struct PtyPane {
     pub image_view: Option<ImageView>,
     pub(crate) promote_streak: u32,
     pub(crate) veil_until: Option<std::time::Instant>,
+    pub(crate) veil_splash: Option<std::sync::Arc<Splash>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Splash {
+    pub size: GridSize,
+    pub cells: Vec<gwae_term::Cell>,
+}
+
+impl Splash {
+    pub(crate) fn capture(grid: &Vt100Grid) -> Splash {
+        let size = grid.size();
+        let mut cells = Vec::with_capacity(size.cols as usize * size.rows as usize);
+        for y in 0..size.rows {
+            for x in 0..size.cols {
+                cells.push(grid.cell(x, y));
+            }
+        }
+        Splash { size, cells }
+    }
+
+    pub(crate) fn cell(&self, x: u16, y: u16) -> gwae_term::Cell {
+        if x >= self.size.cols || y >= self.size.rows {
+            return gwae_term::Cell::default();
+        }
+        self.cells[y as usize * self.size.cols as usize + x as usize]
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -374,6 +401,7 @@ fn spawn_pane_env(
         image_view: None,
         promote_streak: 0,
         veil_until: None,
+        veil_splash: None,
         image_activity: None,
     })
 }
@@ -466,6 +494,7 @@ pub(crate) fn adopt_pane(
         image_view: None,
         promote_streak: 0,
         veil_until: None,
+        veil_splash: None,
         image_activity: None,
     })
 }
@@ -762,6 +791,7 @@ mod tests {
                 image_view: None,
                 promote_streak: 0,
                 veil_until: None,
+                veil_splash: None,
                 image_activity: None,
             },
         )]);
@@ -828,6 +858,7 @@ mod tests {
                 image_view: None,
                 promote_streak: 0,
                 veil_until: None,
+                veil_splash: None,
                 image_activity: None,
             }
         }
@@ -940,6 +971,7 @@ mod tests {
                     image_view: None,
                     promote_streak: 0,
                     veil_until: None,
+                    veil_splash: None,
                     image_activity: None,
                 },
                 replies,
