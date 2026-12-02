@@ -7,12 +7,6 @@ use super::render::chrome_rows;
 use super::*;
 use std::time::Duration;
 
-/// How long after boot a sole agent pane's instant death falls back to the
-/// gateway picker instead of quitting gwae. A broken remembered command dies
-/// in well under a second; a real session the user chose to leave lasts
-/// longer than this.
-const STARTUP_FALLBACK_GRACE: Duration = Duration::from_secs(5);
-
 /// Expand a leading `~` in each whitespace-separated word of a configured
 /// command.
 ///
@@ -362,21 +356,10 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
     // pane runs the command* random (ids are allocated in column order, so id
     // order is column order).
     //
-    // Pane 1.1 is the agent pane unless `run <cmd>` named something else.
-    // gwae exists to drive agents, so opening on a bare shell asked every
-    // user to type the harness name themselves on every launch. A resolved
-    // harness (an override, a remembered pick, a lone install) spawns by
-    // name, indistinguishable from launching it directly; otherwise pane 1.1
-    // runs the gateway bootstrap, which prompts in-pane exactly once and
-    // remembers the pick. An explicit `run` command still wins, since that
-    // is the user being specific.
+    // The first pane is a plain shell unless `run <cmd>`, `startup_command`,
+    // or a `[[startup_pane]]` command names something else.
     let mut pane_ids: Vec<PaneId> = layout.panes.keys().copied().collect();
     pane_ids.sort_unstable();
-    let mut first_is_agent = false;
-    // A resolved startup harness spawns by name so pane 1.1 *is* the harness
-    // from the first frame. Otherwise pane 1.1 runs the gateway bootstrap,
-    // which prompts in-pane exactly once and remembers the pick.
-    let mut first_agent_cmd: Option<String> = None;
     // Reload path: the panes already exist as live PTYs inherited across the
     // execve, so they are adopted rather than spawned. Their children never
     // learn that gwae's code was replaced underneath them.
@@ -421,16 +404,14 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
             break;
         }
         let rec = restore_recs.get(pid);
-        let mut typed = rec.is_some_and(|r| r.is_agent && r.agent_cmd.is_some());
+        let typed = rec.is_some_and(|r| r.is_agent && r.agent_cmd.is_some());
         let cmd = if let Some(rec) = rec {
             crate::session::restore_cmd(rec)
         } else if i == 0 && !restoring {
             if initial.trim().is_empty() {
-                // A standing launch command replaces the agent pane: the
-                // user asked for a tool in pane 1.1, so no harness is
-                // resolved and the pane is never marked as an agent.
-                // `[[startup_pane]]` names it per pane; the older
-                // `startup_command` scalar still works.
+                // `[[startup_pane]]` names the first pane's command; the
+                // older `startup_command` scalar still works. Empty means
+                // a plain shell.
                 let standing = cfg
                     .startup_pane
                     .first()
@@ -440,11 +421,7 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                 if !standing.trim().is_empty() {
                     expand_cmd_tildes(standing)
                 } else {
-                    first_is_agent = true;
-                    let cmd = agent_line(&cfg.agent);
-                    first_agent_cmd = Some(cmd.clone());
-                    typed = true;
-                    cmd
+                    String::new()
                 }
             } else {
                 initial.clone()
@@ -540,16 +517,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
     // Panes with a resolved harness command: spawned running the harness
     // directly, with no gateway in between. Entries are dropped with the pane.
     let mut agent_cmds: HashMap<PaneId, String> = HashMap::new();
-    // Pane 1.1 counts as an agent pane when it opened on the gateway, so a
-    // respawn re-resolves rather than dropping the user into a bare shell.
-    if first_is_agent {
-        if let Some(pid) = pane_ids.first() {
-            agent_panes.insert(*pid);
-            if let Some(cmd) = first_agent_cmd {
-                agent_cmds.insert(*pid, cmd);
-            }
-        }
-    }
     // Panes that were agent panes before a reload stay marked as such.
     //
     // Narrower than it sounds, and worth stating precisely: a pane whose
@@ -763,31 +730,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                     }
                     let total = layout_pane_count(&layout);
                     let in_layout = layout.locate_pane(pid).is_some();
-                    // Startup fallback: a directly-resolved harness (a
-                    // remembered pick or a lone install) that dies straight
-                    // away would otherwise take the whole session with it —
-                    // gwae quits when the last pane exits, so a stale
-                    // `harness.json` pointing at a broken command produced a
-                    // flash of a frame and an exit 0 with no explanation.
-                    // Instead, the sole pane respawns as the gateway picker,
-                    // names the command that died, and the poisoned memory is
-                    // dropped so the next bare launch does not repeat it.
-                    // Only within a short grace window: a harness the user
-                    // has been working in for minutes exiting is a normal
-                    // quit, not a broken command. An explicit `gwae run cmd`
-                    // never lands here (it is not an agent pane), so a fast
-                    // one-shot command still exits cleanly by design.
-                    if in_layout && total <= 1 && boot.elapsed() < STARTUP_FALLBACK_GRACE {
-                        if let Some(died) = agent_cmds.remove(&pid) {
-                            panes.remove(&pid);
-                            agent_panes.insert(pid);
-                            needs_sync = true;
-                            tracing::warn!("`{died}` exited immediately; pick an agent");
-                            dirty = true;
-                            next_msg = rx.try_recv().ok();
-                            continue;
-                        }
-                    }
                     if in_layout && total <= 1 {
                         // The user exited the last process themselves: the
                         // session ended, it did not crash. Resurrecting it
@@ -1388,10 +1330,8 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                 Cmd::DirPick => {
                                     // Rebuilt on every open: repos are cloned and
                                     // deleted while gwae runs, and the scan is a
-                                    // handful of readdirs. Harness label sourced
-                                    // from the live resolution (override, memory,
-                                    // or lone install), so the title names the
-                                    // agent `⌥+;` would actually spawn.
+                                    // handful of readdirs. The title label is the
+                                    // first word of the `agent` key.
                                     let harness_label = crate::tui::shell_split(&cfg.agent)
                                         .first()
                                         .cloned()

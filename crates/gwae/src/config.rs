@@ -49,8 +49,7 @@ fn no_agents() -> Vec<String> {
 ///
 /// `width` takes anything `default_column_width` takes (a preset name, a
 /// fraction like `"1/2"`, or fixed cells). `command` is the program for the
-/// pane; empty keeps the slot's default (agent harness for pane 1.1, a shell
-/// for the rest).
+/// pane; empty opens a shell.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct StartupPane {
@@ -123,19 +122,17 @@ pub struct Config {
     /// ```
     ///
     /// When present this beats `startup_panes` (count and widths both come
-    /// from here). A pane with an empty `command` keeps the default for its
-    /// slot: pane 1.1 resolves the agent harness/gateway, the rest open a
-    /// shell. `gwae run <cmd>` and session resurrection still win for the
+    /// from here). A pane with an empty `command` opens a shell. `gwae run <cmd>` and session resurrection still win for the
     /// panes they claim, since both are more specific than a standing
     /// preference.
     #[serde(rename = "startup_pane", default)]
     pub startup_pane: Vec<StartupPane>,
-    /// Command pane 1.1 runs at launch *instead of* the agent harness /
-    /// gateway. Empty (the default) keeps the agent pane. An explicit
+    /// Command the first pane runs at launch instead of a shell. Empty (the
+    /// default) opens a shell. An explicit
     /// `gwae run <cmd>` still wins, and session resurrection still wins,
     /// since both are more specific than a standing preference.
     ///
-    /// Set this when the first pane should be a tool rather than an agent,
+    /// Set this when the first pane should be a tool rather than a shell,
     /// e.g. `startup_command = "yazi ~"` for a file manager. The string is
     /// shell-split (no shell is involved), so `~` is passed through to the
     /// program; use an absolute path if the program does not expand it.
@@ -557,9 +554,9 @@ mod tests {
     }
 
     #[test]
-    fn startup_command_and_hud_default_to_agent_pane_with_flash() {
-        // Defaults must keep the shipped behavior: pane 1.1 is the agent
-        // pane and the cheat-sheet flashes once. Only an explicit local
+    fn startup_command_and_hud_default_to_shell_with_flash() {
+        // Defaults: the first pane is a shell and the cheat-sheet flashes
+        // once. Only an explicit local
         // config opts out.
         assert_eq!(parse("").startup_command, "");
         assert!(parse("").startup_hud);

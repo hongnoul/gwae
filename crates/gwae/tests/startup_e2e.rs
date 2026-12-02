@@ -26,7 +26,7 @@ struct Session {
 
 impl Session {
     /// Launch `gwae` with no subcommand (so nothing more specific than the
-    /// config can claim pane 1.1) in a throwaway HOME/XDG root.
+    /// config can claim the first pane) in a throwaway HOME/XDG root.
     fn start(config: &str) -> Session {
         static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
         let root = std::env::var_os("JCODE_SCRATCH_DIR")
@@ -144,7 +144,7 @@ fn startup_command_runs_in_pane_one_with_tildes_expanded() {
     let text = s.wait_for(15, |t| t.contains("STUBTOOL"));
     assert!(
         text.contains("STUBTOOL"),
-        "configured startup_command owns pane 1.1; got:\n{text:?}"
+        "configured startup_command owns the first pane; got:\n{text:?}"
     );
     let home = s.dir.display().to_string();
     // A quarter-width pane wraps the long path across rows, and the chrome

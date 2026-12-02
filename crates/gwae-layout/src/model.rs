@@ -430,7 +430,7 @@ mod tests {
         assert_eq!(cols[0].width, Width::Preset(Preset::Quarter));
         assert_eq!(cols[1].width, Width::Preset(Preset::Half));
         assert_eq!(l.focus.column, 0);
-        // Pane ids are allocated in column order, so pane 1.1 is column 0.
+        // Pane ids are allocated in column order, so the first pane is column 0.
         assert_eq!(cols[0].panes[0], 0);
         assert_eq!(cols[1].panes[0], 1);
 

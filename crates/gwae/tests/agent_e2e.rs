@@ -345,8 +345,8 @@ fn an_explicit_run_command_still_wins_in_the_first_pane() {
 
 #[test]
 fn an_agent_pane_is_a_shell_that_outlives_its_harness() {
-    // The first pane's configured agent is typed into a plain shell, not
-    // exec'd: when it exits the pane stays at a prompt that takes input.
+    // ⌥+; types the agent into a plain shell, not exec'd: when it exits
+    // the pane stays at a prompt that takes input.
     let sb = Sandbox::new(&[]);
     let quick = sb.bin.join("quick-agent");
     std::fs::write(&quick, "#!/bin/sh\necho QUICK-RAN\nexit 0\n").expect("stub");
@@ -355,15 +355,31 @@ fn an_agent_pane_is_a_shell_that_outlives_its_harness() {
         std::fs::set_permissions(&quick, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     }
     sb.write_config("agent = \"quick-agent\"\n");
-    let mut p = sb.spawn_tui_bare();
-    p.collect_until_poking(Duration::from_secs(20), "\x1b/", |raw| {
+    let mut p = sb.spawn_tui();
+    std::thread::sleep(Duration::from_millis(700));
+    p.send("\x1b;");
+    p.collect_until(Duration::from_secs(15), |raw| {
         screen_text(raw).contains("QUICK-RAN")
     });
-    // Under exec semantics the harness exiting would close the sole pane
-    // and quit gwae; a live prompt proves a shell owns the pane.
+    // Under exec semantics the harness exiting would close the pane; a
+    // live prompt in the still-focused pane proves a shell owns it.
     p.send("echo SHELL-ALIVE-$((40+2))\n");
     p.collect_until(Duration::from_secs(15), |raw| {
         screen_text(raw).contains("SHELL-ALIVE-42")
     });
+    p.kill();
+}
+
+#[test]
+fn the_first_pane_is_a_plain_shell_even_with_an_agent_set() {
+    let sb = Sandbox::new(&["claude"]);
+    sb.write_config("agent = \"claude\"\n");
+    let mut p = sb.spawn_tui_bare();
+    std::thread::sleep(Duration::from_millis(1500));
+    p.send("echo FIRST-IS-SHELL\n");
+    let seen = p.collect_until_poking(Duration::from_secs(15), "\x1b/", |raw| {
+        screen_text(raw).contains("FIRST-IS-SHELL")
+    });
+    assert!(!screen_text(&seen).contains("AGENT-RAN"), "{seen}");
     p.kill();
 }

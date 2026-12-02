@@ -711,22 +711,6 @@ fn native_paste_is_the_only_advertised_paste_shortcut() {
 }
 
 #[test]
-fn native_paste_reaches_a_marked_agent_once_without_a_clipboard_read() {
-    let mut s = Session::start_with("MUST_NOT_PASTE", "", "BRACKET_READY");
-    s.native_paste("/path/to/image.png\n\ntext");
-    s.send(b"PASTE_DONE");
-    s.wait_for("agent receives complete paste", |s| {
-        s.file("received-paste").ends_with(b"PASTE_DONE")
-    });
-    assert_eq!(
-        s.file("received-paste"),
-        b"\x1b[200~/path/to/image.png\r\rtext\x1b[201~PASTE_DONE"
-    );
-    assert!(s.file("clipboard.reads").is_empty());
-    eprintln!("observed marked-agent routing: one native paste block, clipboard reads=0");
-}
-
-#[test]
 fn native_paste_in_a_real_fish_pane_waits_for_enter() {
     fish_paste_waits_for_enter();
 }

@@ -60,7 +60,7 @@ pub struct PaneRecord {
     /// respawned shell starts where the old one lived, not in `~`.
     #[serde(default)]
     pub cwd: Option<PathBuf>,
-    /// Whether this pane was created by `⌥+;` (or was pane 1.1's harness).
+    /// Whether this pane was created by `⌥+;` (or was the first pane's harness).
     #[serde(default)]
     pub is_agent: bool,
     /// The exact harness command the pane ran, e.g. `jcode`. Restored into
