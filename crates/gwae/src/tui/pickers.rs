@@ -59,21 +59,21 @@ pub(crate) fn draw_dir_picker(
     pal: &Palette,
 ) {
     let shown = pick.shown();
-    let rows_shown = shown.len().clamp(1, 10);
+    let rows_shown = shown.len().clamp(1, 6);
     let title = if pick.harness_label.is_empty() {
         format!(" spawn dir: {}_ ", pick.query)
     } else {
         format!(" spawn dir [{}]: {}_ ", pick.harness_label, pick.query)
     };
     let help = format!(
-        " ↑/↓·⌃/⌥+j/k pick   ⏎ session   {} save to config   esc cancel ",
+        " ⏎ open  {} save  esc ",
         crate::keys::chord("s")
     );
     let help = help.as_str();
     let widest = shown
         .iter()
         .take(rows_shown)
-        .map(|c| c.label.chars().count() + c.origin.chars().count() + 4)
+        .map(|c| c.label.chars().count() + 3)
         .max()
         .unwrap_or(0);
     let bw = (widest.max(title.chars().count()).max(help.chars().count()) + 2)
@@ -193,9 +193,7 @@ pub(crate) fn draw_dir_picker(
                 }
             }
         }
-        let ow = c.origin.chars().count();
-        let at = ox + bw - 2 - ow.min(bw.saturating_sub(4));
-        let label_width = at.saturating_sub(ox + 3);
+        let label_width = bw.saturating_sub(4);
         let label_len = c.label.chars().count();
         let label = if label_width == 0 {
             String::new()
@@ -211,8 +209,6 @@ pub(crate) fn draw_dir_picker(
             c.label.clone()
         };
         text(out, cols, lim, y, ox + 2, &label, fg, bg, selected);
-        let ofg = if selected { fg } else { pal.label };
-        text(out, cols, lim, y, at, c.origin, ofg, bg, false);
     }
     text(
         out,
@@ -350,9 +346,8 @@ mod tests {
             );
             assert!(
                 lines.iter().any(|line| line.contains("…")
-                    && line.contains("fresh-scaffold")
-                    && line.contains("directory")),
-                "keep the basename and origin visible at {cols} columns: {lines:?}"
+                    && line.contains("fresh-scaffold")),
+                "keep the basename visible at {cols} columns: {lines:?}"
             );
             assert_eq!(pick.current().unwrap().path, pick.all[0].path);
         }
