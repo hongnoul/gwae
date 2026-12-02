@@ -260,6 +260,7 @@ pub(crate) enum PaneMsg {
     Output(PaneId, Vec<u8>),
     Exited(PaneId),
     Input(crossterm::event::Event),
+    Control(crate::control::ControlRequest),
 }
 
 /// Every process in the session led by `leader`, except the leader itself.
@@ -393,6 +394,21 @@ pub(crate) fn spawn_pane(
     cell_pixels: CellPixels,
     host_cols: u16,
 ) -> Result<PtyPane, String> {
+    spawn_pane_env(id, cmd, &[], gw, gh, tx, cwd, cell_pixels, host_cols)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_pane_env(
+    id: PaneId,
+    cmd: &str,
+    extra_env: &[(String, String)],
+    gw: u16,
+    gh: u16,
+    tx: Sender<PaneMsg>,
+    cwd: Option<&std::path::Path>,
+    cell_pixels: CellPixels,
+    host_cols: u16,
+) -> Result<PtyPane, String> {
     let pty = native_pty_system();
     let size = cell_pixels.pty_size(gw, gh);
     let pair = pty.openpty(size).map_err(|e| format!("openpty: {e}"))?;
@@ -417,10 +433,16 @@ pub(crate) fn spawn_pane(
     if let Some(dir) = cwd {
         cb.cwd(dir);
     }
+    for (k, v) in extra_env {
+        cb.env(k, v);
+    }
     cb.env("GWAE_PANE", id.to_string());
     cb.env("TERM", "xterm-256color");
     if host_cols > 0 {
         cb.env("GWAE_HOST_COLS", host_cols.to_string());
+    }
+    if let Some(sock) = crate::control::own_socket() {
+        cb.env(crate::control::SOCKET_ENV, sock);
     }
     let child = slave.spawn_command(cb).map_err(|e| format!("spawn: {e}"))?;
     drop(slave);
@@ -478,6 +500,7 @@ pub(crate) fn spawn_pane(
 pub(crate) fn spawn_shell_with_input(
     id: PaneId,
     input: &str,
+    extra_env: &[(String, String)],
     gw: u16,
     gh: u16,
     tx: Sender<PaneMsg>,
@@ -485,7 +508,7 @@ pub(crate) fn spawn_shell_with_input(
     cell_pixels: CellPixels,
     host_cols: u16,
 ) -> Result<PtyPane, String> {
-    let mut pane = spawn_pane(id, "", gw, gh, tx, cwd, cell_pixels, host_cols)?;
+    let mut pane = spawn_pane_env(id, "", extra_env, gw, gh, tx, cwd, cell_pixels, host_cols)?;
     let mut line = input.as_bytes().to_vec();
     line.push(b'\n');
     pane.writer
@@ -770,7 +793,7 @@ pub(crate) fn sync_panes(
     panes: &mut HashMap<PaneId, PtyPane>,
     tx: &Sender<PaneMsg>,
     geometry: (GridSize, CellPixels),
-    typeahead: &mut HashMap<PaneId, String>,
+    typeahead: &mut HashMap<PaneId, crate::control::SpawnSpec>,
     cwd: Option<&std::path::Path>,
     focused_cwd: Option<&std::path::Path>,
     cfg: &Config,
@@ -792,29 +815,26 @@ pub(crate) fn sync_panes(
             false
         }
     });
-    // Spawn missing panes. A pane with a resolved harness command runs it
-    // directly (the `⌥+;` overlay and the fast paths); an agent pane with
-    // none runs the gateway, which resolves, maybe prompts, and execs the
-    // result, so the pane's process ends up *being* the harness.
-    // Resolving inside the pane (rather than here) is what lets the "not
-    // installed" case be a real interactive screen instead of a toast.
+    // Spawn missing panes. Every pane is a shell; a queued spec (from `⌥+;`
+    // or `gwae spawn`) types its line into the new shell once.
     for (pid, size) in pane_grid_sizes(layout, geometry.0, cfg) {
         if panes.contains_key(&pid) {
             continue;
         }
-        if let Some(direct) = typeahead.remove(&pid) {
+        if let Some(spec) = typeahead.remove(&pid) {
             let pane = spawn_shell_with_input(
                 pid,
-                &direct,
+                &spec.input,
+                &spec.env,
                 size.cols,
                 size.rows,
                 tx.clone(),
-                focused_cwd.or(cwd),
+                spec.cwd.as_deref().or(focused_cwd).or(cwd),
                 geometry.1,
                 geometry.0.cols,
             )?;
             panes.insert(pid, pane);
-            tracing::debug!(pid, "spawned agent shell");
+            tracing::debug!(pid, "spawned shell with typeahead");
             continue;
         }
         let pane = spawn_pane(

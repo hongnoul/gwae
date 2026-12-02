@@ -313,6 +313,10 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
     // installed by this: the notice names the command and stops.
     let update_slot = crate::update::spawn_check(cfg.update.check, cfg.update.source_detected());
     let (tx, rx) = channel::<PaneMsg>();
+    let _control = {
+        let tx = tx.clone();
+        crate::control::listen(move |req| tx.send(PaneMsg::Control(req)).is_ok())
+    };
     // Input forwarder: a dedicated thread blocks in `event::read()` and
     // forwards every host terminal event into the same channel the PTY
     // readers use. The main loop then has exactly one blocking wait
@@ -482,7 +486,7 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
     let mut hud_plan: Option<HudPlan> = None;
     // One-shot typeahead for panes not spawned yet: `⌥+;` queues its agent
     // line here and `sync_panes` types it into the new shell, then forgets.
-    let mut typeahead: HashMap<PaneId, String> = HashMap::new();
+    let mut typeahead: HashMap<PaneId, crate::control::SpawnSpec> = HashMap::new();
     // An adopted pane's grid starts empty (contents are not carried across a
     // reload), so ask each child to redraw. Without this the screen stays
     // blank until the user types, which reads as a crash. The nudge is a
@@ -645,6 +649,25 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
             match msg {
                 PaneMsg::Input(ev) => {
                     pending_input.push_back(ev);
+                }
+                PaneMsg::Control(req) => {
+                    let v = Viewport::new(cols);
+                    let f = FollowScroll::default();
+                    let prev = focused_pane(&layout);
+                    let _ = layout.apply(Action::SpawnAgent, v, f);
+                    match focused_pane(&layout).filter(|p| Some(*p) != prev) {
+                        Some(pid) => {
+                            typeahead.insert(pid, req.spec());
+                            if let Some(p) = prev {
+                                let _ = layout.apply(Action::FocusPane(p), v, f);
+                            }
+                            tracing::info!(pid, "control: opened requested pane");
+                            needs_sync = true;
+                            dirty = true;
+                            req.respond(Ok(pid));
+                        }
+                        None => req.respond(Err("layout refused a new pane".into())),
+                    }
                 }
                 PaneMsg::Output(pid, bytes) => {
                     if let Some(p) = panes.get_mut(&pid) {
@@ -1298,7 +1321,13 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                         );
                                         let _ = layout.apply(a, v, f);
                                         if let Some(pid) = focused_pane(&layout) {
-                                            typeahead.insert(pid, agent_line(&cfg.agent));
+                                            typeahead.insert(
+                                                pid,
+                                                crate::control::SpawnSpec {
+                                                    input: agent_line(&cfg.agent),
+                                                    ..Default::default()
+                                                },
+                                            );
                                         }
                                         pending_focused_cwd = focused_cwd;
                                         needs_sync = true;
@@ -1938,7 +1967,7 @@ mod tests {
                         p.grid.feed(&bytes);
                     }
                 }
-                Ok(PaneMsg::Exited(_)) | Ok(PaneMsg::Input(_)) => {}
+                Ok(PaneMsg::Exited(_)) | Ok(PaneMsg::Input(_)) | Ok(PaneMsg::Control(_)) => {}
                 Err(_) => {}
             }
         }
@@ -2062,7 +2091,7 @@ mod tests {
                         p.grid.feed(&bytes);
                     }
                 }
-                Ok(PaneMsg::Exited(_)) | Ok(PaneMsg::Input(_)) => {}
+                Ok(PaneMsg::Exited(_)) | Ok(PaneMsg::Input(_)) | Ok(PaneMsg::Control(_)) => {}
                 Err(_) => {}
             }
         }

@@ -8,6 +8,7 @@ mod agent;
 mod binds;
 mod cli;
 mod config;
+mod control;
 mod geometry;
 mod graphics;
 mod graphics_diacritics;
@@ -31,9 +32,10 @@ use cli::{Cli, Command};
 use config::Config;
 
 fn main() {
-    init_tracing();
-
     let cli = Cli::parse();
+    if !matches!(cli.command, Some(Command::Spawn { .. })) {
+        init_tracing();
+    }
     let cfg_path = Config::default_path();
     let cfg = Config::load(&cfg_path);
 
@@ -146,6 +148,10 @@ fn run(cli: Cli, cfg: Config) -> Result<(), i32> {
                 code => Err(code),
             }
         }
+        Command::Spawn { argv } => match control::run_spawn(argv) {
+            0 => Ok(()),
+            code => Err(code),
+        },
         Command::Doctor => {
             println!("gwae doctor:");
             let path = Config::default_path();

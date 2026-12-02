@@ -1,0 +1,478 @@
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Sender;
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+pub const SOCKET_ENV: &str = "GWAE_SOCKET";
+pub const CLIENT_SOCKET_ENV: &str = "JCODE_CLIENT_GWAE_SOCKET";
+const DROPPED_ENV: &[&str] = &[
+    "TERM",
+    "GWAE_PANE",
+    "GWAE_SOCKET",
+    "GWAE_HOST_COLS",
+    "TMUX",
+    "TMUX_PANE",
+    "TERM_SESSION_ID",
+    "ITERM_SESSION_ID",
+    "KITTY_WINDOW_ID",
+    "KITTY_PID",
+    "WEZTERM_PANE",
+    "WINDOWID",
+    "ALACRITTY_WINDOW_ID",
+    "COLUMNS",
+    "LINES",
+];
+const MAX_REQUEST: u64 = 1024 * 1024;
+const MAX_ARGS: usize = 512;
+const REPLY_TIMEOUT: Duration = Duration::from_millis(1500);
+const CLIENT_TIMEOUT: Duration = Duration::from_millis(1800);
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SpawnRequest {
+    pub argv: Vec<String>,
+    #[serde(default)]
+    pub cwd: Option<PathBuf>,
+    #[serde(default)]
+    pub env: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SpawnReply {
+    pub ok: bool,
+    #[serde(default)]
+    pub pane: Option<u64>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SpawnSpec {
+    pub input: String,
+    pub cwd: Option<PathBuf>,
+    pub env: Vec<(String, String)>,
+}
+
+#[derive(Debug)]
+pub struct ControlRequest {
+    pub spawn: SpawnRequest,
+    reply: Sender<Result<u64, String>>,
+}
+
+impl ControlRequest {
+    pub fn respond(self, result: Result<u64, String>) {
+        let _ = self.reply.send(result);
+    }
+
+    pub fn spec(&self) -> SpawnSpec {
+        SpawnSpec {
+            input: shell_line(&self.spawn.argv),
+            cwd: self.spawn.cwd.clone(),
+            env: self.spawn.env.clone(),
+        }
+    }
+}
+
+static OWN_SOCKET: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn own_socket() -> Option<&'static Path> {
+    OWN_SOCKET.get().map(PathBuf::as_path)
+}
+
+pub fn socket_dir() -> PathBuf {
+    #[cfg(unix)]
+    let uid = unsafe { libc::getuid() };
+    #[cfg(not(unix))]
+    let uid = 0;
+    std::env::temp_dir().join(format!("gwae-{uid}"))
+}
+
+pub struct Listener {
+    path: PathBuf,
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn forwardable(k: &str, v: &str) -> bool {
+    !k.is_empty()
+        && !k.contains('=')
+        && !k.contains('\0')
+        && !v.contains('\0')
+        && !DROPPED_ENV.contains(&k)
+}
+
+// Typed into the pane's login shell, so the quoting is POSIX single quotes.
+// That is exact for sh, bash, zsh and fish (fish only reinterprets `\\` and
+// `\'` inside single quotes, so an argument containing a backslash can change
+// there), but nushell has no `'\''` escape and will reject arguments that
+// contain a single quote.
+pub(crate) fn shell_quote(arg: &str) -> String {
+    format!("'{}'", arg.replace('\'', "'\\''"))
+}
+
+pub(crate) fn shell_line(argv: &[String]) -> String {
+    argv.iter()
+        .map(|a| shell_quote(a))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub(crate) fn sanitize(mut req: SpawnRequest) -> Result<SpawnRequest, String> {
+    if req.argv.is_empty() || req.argv[0].trim().is_empty() {
+        return Err("empty argv".into());
+    }
+    if req.argv.len() > MAX_ARGS {
+        return Err(format!("too many arguments ({})", req.argv.len()));
+    }
+    if req.argv.iter().any(|a| a.contains('\0')) {
+        return Err("argv contains NUL".into());
+    }
+    req.cwd = req.cwd.filter(|d| d.is_absolute() && d.is_dir());
+    req.env.retain(|(k, v)| forwardable(k, v));
+    Ok(req)
+}
+
+#[cfg(unix)]
+pub fn listen<F>(deliver: F) -> Option<Listener>
+where
+    F: Fn(ControlRequest) -> bool + Send + 'static,
+{
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use std::os::unix::net::UnixListener;
+
+    if std::env::var_os("GWAE_NO_CONTROL").is_some() {
+        return None;
+    }
+    let dir = socket_dir();
+    if let Err(e) = std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)
+    {
+        tracing::warn!("control: cannot create {}: {e}", dir.display());
+        return None;
+    }
+    let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    let path = dir.join(format!("{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let listener = match UnixListener::bind(&path) {
+        Ok(l) => l,
+        Err(e) => {
+            tracing::warn!("control: bind {}: {e}", path.display());
+            return None;
+        }
+    };
+    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    let _ = OWN_SOCKET.set(path.clone());
+    let spawned = std::thread::Builder::new()
+        .name("gwae-control".into())
+        .spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(stream) = conn else { continue };
+                if !same_user(&stream) {
+                    continue;
+                }
+                if !serve_one(stream, &deliver) {
+                    break;
+                }
+            }
+        });
+    if let Err(e) = spawned {
+        tracing::warn!("control: thread: {e}");
+        let _ = std::fs::remove_file(&path);
+        return None;
+    }
+    tracing::info!("control socket at {}", path.display());
+    Some(Listener { path })
+}
+
+#[cfg(not(unix))]
+pub fn listen<F>(_deliver: F) -> Option<Listener>
+where
+    F: Fn(ControlRequest) -> bool + Send + 'static,
+{
+    None
+}
+
+#[cfg(unix)]
+fn serve_one<F>(stream: std::os::unix::net::UnixStream, deliver: &F) -> bool
+where
+    F: Fn(ControlRequest) -> bool,
+{
+    use std::io::{BufRead, BufReader, Read, Write};
+
+    let _ = stream.set_read_timeout(Some(CLIENT_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(CLIENT_TIMEOUT));
+    let mut line = String::new();
+    let read = match stream.try_clone() {
+        Ok(s) => BufReader::new(s.take(MAX_REQUEST)).read_line(&mut line),
+        Err(e) => Err(e),
+    };
+    let mut alive = true;
+    let reply = match read {
+        Err(e) => reply_err(format!("read: {e}")),
+        Ok(_) => match serde_json::from_str::<SpawnRequest>(line.trim()) {
+            Err(e) => reply_err(format!("bad request: {e}")),
+            Ok(req) => match sanitize(req) {
+                Err(e) => reply_err(e),
+                Ok(spawn) => {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    if !deliver(ControlRequest { spawn, reply: tx }) {
+                        alive = false;
+                        reply_err("gwae is shutting down".into())
+                    } else {
+                        match rx.recv_timeout(REPLY_TIMEOUT) {
+                            Ok(Ok(pane)) => SpawnReply {
+                                ok: true,
+                                pane: Some(pane),
+                                error: None,
+                            },
+                            Ok(Err(e)) => reply_err(e),
+                            Err(_) => reply_err("gwae did not answer in time".into()),
+                        }
+                    }
+                }
+            },
+        },
+    };
+    let mut stream = stream;
+    if let Ok(mut json) = serde_json::to_string(&reply) {
+        json.push('\n');
+        let _ = stream.write_all(json.as_bytes());
+    }
+    alive
+}
+
+fn reply_err(error: String) -> SpawnReply {
+    SpawnReply {
+        ok: false,
+        pane: None,
+        error: Some(error),
+    }
+}
+
+#[cfg(unix)]
+fn same_user(stream: &std::os::unix::net::UnixStream) -> bool {
+    #[cfg(target_vendor = "apple")]
+    {
+        use std::os::unix::io::AsRawFd;
+        let mut uid: libc::uid_t = 0;
+        let mut gid: libc::gid_t = 0;
+        let rc = unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) };
+        rc == 0 && uid == unsafe { libc::getuid() }
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    {
+        let _ = stream;
+        true
+    }
+}
+
+pub(crate) fn choose_target(
+    env: &dyn Fn(&str) -> Option<String>,
+    discover: &dyn Fn() -> Vec<PathBuf>,
+) -> Result<PathBuf, String> {
+    if let Some(sock) = env(SOCKET_ENV) {
+        return Ok(PathBuf::from(sock));
+    }
+    // jcode runs spawn hooks from its shared server, which does not inherit
+    // the requesting client's GWAE_SOCKET, so it forwards it under this name.
+    if let Some(sock) = env(CLIENT_SOCKET_ENV) {
+        return Ok(PathBuf::from(sock));
+    }
+    let mut found = discover();
+    match found.len() {
+        0 => Err("no running gwae".into()),
+        1 => Ok(found.remove(0)),
+        n => Err(format!(
+            "{n} gwae instances are running; run from inside a gwae pane or set {SOCKET_ENV}"
+        )),
+    }
+}
+
+#[cfg(unix)]
+fn discover() -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(socket_dir()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("sock") {
+            continue;
+        }
+        let Some(pid) = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .and_then(|s| s.parse::<i32>().ok())
+        else {
+            continue;
+        };
+        let alive = pid > 1
+            && (unsafe { libc::kill(pid, 0) } == 0
+                || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM));
+        if !alive {
+            let _ = std::fs::remove_file(&path);
+            continue;
+        }
+        out.push(path);
+    }
+    out
+}
+
+#[cfg(unix)]
+fn send(path: &Path, req: &SpawnRequest) -> Result<u64, String> {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+
+    let mut stream = UnixStream::connect(path).map_err(|e| format!("connect: {e}"))?;
+    let _ = stream.set_read_timeout(Some(CLIENT_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(CLIENT_TIMEOUT));
+    let mut json = serde_json::to_string(req).map_err(|e| e.to_string())?;
+    json.push('\n');
+    stream
+        .write_all(json.as_bytes())
+        .map_err(|e| format!("write: {e}"))?;
+    let mut line = String::new();
+    BufReader::new(stream)
+        .read_line(&mut line)
+        .map_err(|e| format!("read: {e}"))?;
+    let reply: SpawnReply =
+        serde_json::from_str(line.trim()).map_err(|e| format!("bad reply: {e}"))?;
+    match (reply.ok, reply.pane) {
+        (true, Some(pane)) => Ok(pane),
+        _ => Err(reply.error.unwrap_or_else(|| "refused".into())),
+    }
+}
+
+#[cfg(unix)]
+pub fn run_spawn(argv: Vec<String>) -> i32 {
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+    let target = match choose_target(&env, &discover) {
+        Ok(t) => t,
+        Err(why) => {
+            eprintln!("gwae spawn: {why}");
+            return 3;
+        }
+    };
+    let req = SpawnRequest {
+        argv,
+        cwd: std::env::current_dir().ok(),
+        env: std::env::vars_os()
+            .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+            .filter(|(k, v)| forwardable(k, v))
+            .collect(),
+    };
+    match send(&target, &req) {
+        Ok(pane) => {
+            println!("{pane}");
+            0
+        }
+        Err(e) => {
+            eprintln!("gwae spawn: {}: {e}", target.display());
+            4
+        }
+    }
+}
+
+#[cfg(not(unix))]
+pub fn run_spawn(_argv: Vec<String>) -> i32 {
+    eprintln!("gwae spawn: not supported on this platform");
+    3
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env_of(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
+        move |k| {
+            pairs
+                .iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| v.to_string())
+        }
+    }
+
+    #[test]
+    fn own_gwae_socket_wins_over_everything() {
+        let env = env_of(&[
+            (SOCKET_ENV, "/mine.sock"),
+            (CLIENT_SOCKET_ENV, "/client.sock"),
+        ]);
+        let got = choose_target(&env, &|| vec![PathBuf::from("other")]).unwrap();
+        assert_eq!(got, PathBuf::from("/mine.sock"));
+    }
+
+    #[test]
+    fn jcode_client_socket_is_next() {
+        let env = env_of(&[(CLIENT_SOCKET_ENV, "/client.sock")]);
+        let got = choose_target(&env, &|| vec![PathBuf::from("other")]).unwrap();
+        assert_eq!(got, PathBuf::from("/client.sock"));
+    }
+
+    #[test]
+    fn a_single_live_instance_is_used() {
+        let env = env_of(&[]);
+        let got = choose_target(&env, &|| vec![PathBuf::from("only")]).unwrap();
+        assert_eq!(got, PathBuf::from("only"));
+    }
+
+    #[test]
+    fn zero_or_many_instances_are_errors() {
+        let env = env_of(&[]);
+        assert!(choose_target(&env, &Vec::new).is_err());
+        let two = || vec![PathBuf::from("a"), PathBuf::from("b")];
+        assert!(choose_target(&env, &two).is_err());
+    }
+
+    #[test]
+    fn shell_line_quotes_spaces_and_single_quotes() {
+        let argv: Vec<String> = ["echo", "a b", "it's", "", "$HOME;`x`"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let line = shell_line(&argv);
+        assert_eq!(line, r#"'echo' 'a b' 'it'\''s' '' '$HOME;`x`'"#);
+        let out = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!("printf '[%s]' {}", shell_line(&argv[1..])))
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "[a b][it's][][$HOME;`x`]"
+        );
+    }
+
+    #[test]
+    fn sanitize_rejects_empty_and_filters_env_and_cwd() {
+        let base = SpawnRequest {
+            argv: vec![],
+            cwd: None,
+            env: vec![],
+        };
+        assert!(sanitize(base.clone()).is_err());
+        let req = SpawnRequest {
+            argv: vec!["jcode".into(), "--resume".into(), "a b'c".into()],
+            cwd: Some(PathBuf::from("relative/dir")),
+            env: vec![
+                ("JCODE_SOCKET".into(), "/s".into()),
+                ("TERM".into(), "xterm-ghostty".into()),
+                ("GWAE_PANE".into(), "3".into()),
+                ("GWAE_SOCKET".into(), "/x".into()),
+                ("TMUX".into(), "/t".into()),
+                ("NUL".into(), "a\0b".into()),
+            ],
+        };
+        let got = sanitize(req).unwrap();
+        assert_eq!(got.argv[2], "a b'c", "argv passes through byte-for-byte");
+        assert_eq!(got.cwd, None, "a relative cwd is dropped");
+        assert_eq!(got.env, vec![("JCODE_SOCKET".into(), "/s".into())]);
+    }
+}

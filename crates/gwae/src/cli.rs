@@ -86,4 +86,14 @@ pub enum Command {
     },
     /// Print diagnostics about the current terminal and $mod decoding.
     Doctor,
+    /// Open a command as a shell pane beside the focused one in a running gwae.
+    Spawn {
+        #[arg(
+            required = true,
+            trailing_var_arg = true,
+            allow_hyphen_values = true,
+            help = "The command and its arguments, typed into the new pane's shell"
+        )]
+        argv: Vec<String>,
+    },
 }
