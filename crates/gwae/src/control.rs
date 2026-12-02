@@ -41,6 +41,8 @@ pub struct SpawnRequest {
     pub focus: bool,
     #[serde(default)]
     pub width: Option<gwae_layout::Width>,
+    #[serde(default)]
+    pub origin: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -401,6 +403,7 @@ pub fn run_spawn(argv: Vec<String>, focus: bool, width: Option<gwae_layout::Widt
             .collect(),
         focus,
         width,
+        origin: env("GWAE_PANE").and_then(|v| v.trim().parse().ok()),
     };
     match send(&target, &req) {
         Ok(pane) => {
@@ -523,6 +526,7 @@ mod tests {
             env: vec![],
             focus: false,
             width: None,
+            origin: None,
         };
         assert!(
             sanitize(base.clone()).is_ok(),
@@ -546,6 +550,7 @@ mod tests {
             ],
             focus: true,
             width: None,
+            origin: Some(3),
         };
         let got = sanitize(req).unwrap();
         assert_eq!(got.argv[2], "a b'c", "argv passes through byte-for-byte");
