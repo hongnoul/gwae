@@ -161,26 +161,26 @@ fn startup_command_runs_in_pane_one_with_tildes_expanded() {
 }
 
 #[test]
-fn startup_hud_false_suppresses_the_launch_cheat_sheet() {
-    // Opt-out: a clean first screen, with no key pressed to dismiss it.
-    let mut s = Session::start("startup_hud = false\nstartup_command = \"stub-tool\"\n");
+fn startup_hud_defaults_to_no_launch_cheat_sheet() {
+    // Default: a clean first screen, with no key pressed to dismiss it.
+    let mut s = Session::start("startup_command = \"stub-tool\"\n");
     let text = s.wait_for(15, |t| t.contains("STUBTOOL"));
     assert!(
         !hud_showing(&text),
-        "startup_hud = false paints no cheat-sheet; got:\n{text:?}"
+        "default launch paints no cheat-sheet; got:\n{text:?}"
     );
 }
 
 #[test]
-fn startup_hud_defaults_to_showing_the_cheat_sheet() {
-    // The control for the test above: without the opt-out the flash is still
-    // there, so a passing suppression test cannot be a false positive from
-    // the HUD having been removed or renamed.
-    let mut s = Session::start("startup_command = \"stub-tool\"\n");
+fn startup_hud_true_shows_the_cheat_sheet() {
+    // The control for the test above: with the opt-in the flash appears, so a
+    // passing suppression test cannot be a false positive from the HUD having
+    // been removed or renamed.
+    let mut s = Session::start("startup_hud = true\nstartup_command = \"stub-tool\"\n");
     let text = s.wait_for(15, hud_showing);
     assert!(
         hud_showing(&text),
-        "default launch still flashes the cheat-sheet; got:\n{text:?}"
+        "startup_hud = true flashes the cheat-sheet; got:\n{text:?}"
     );
 }
 

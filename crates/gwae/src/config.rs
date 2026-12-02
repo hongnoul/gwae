@@ -34,7 +34,7 @@ pub fn home_dir() -> Option<PathBuf> {
 }
 
 fn default_startup_hud() -> bool {
-    true
+    false
 }
 
 fn default_spawn_in_focused_cwd() -> bool {
@@ -128,7 +128,7 @@ pub struct Config {
     /// program; use an absolute path if the program does not expand it.
     #[serde(default)]
     pub startup_command: String,
-    /// Show the centered cheat-sheet HUD once at launch (default: true).
+    /// Show the centered cheat-sheet HUD once at launch (default: false).
     /// `false` starts with a clean screen; `⌥+/` still brings it up.
     #[serde(default = "default_startup_hud")]
     pub startup_hud: bool,
@@ -542,17 +542,16 @@ mod tests {
     }
 
     #[test]
-    fn startup_command_and_hud_default_to_shell_with_flash() {
-        // Defaults: the first pane is a shell and the cheat-sheet flashes
-        // once. Only an explicit local
-        // config opts out.
+    fn startup_command_and_hud_default_to_shell_without_flash() {
+        // Defaults: the first pane is a shell and the cheat-sheet stays
+        // hidden. Only an explicit local config opts in.
         assert_eq!(parse("").startup_command, "");
-        assert!(parse("").startup_hud);
+        assert!(!parse("").startup_hud);
         assert_eq!(
             parse("startup_command = \"yazi ~\"").startup_command,
             "yazi ~"
         );
-        assert!(!parse("startup_hud = false").startup_hud);
+        assert!(parse("startup_hud = true").startup_hud);
     }
 
     #[test]

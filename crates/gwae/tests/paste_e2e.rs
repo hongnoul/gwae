@@ -704,6 +704,7 @@ fn unbound_esc_v_reaches_the_child_without_a_clipboard_read() {
 #[test]
 fn native_paste_is_the_only_advertised_paste_shortcut() {
     let mut s = Session::start("");
+    s.send(b"\x1b/");
     s.wait_for("HUD advertises native paste", |s| {
         s.shown().contains("Cmd+V")
     });
