@@ -583,13 +583,13 @@ pub(crate) fn draw_quit_confirm(
             }
         }
     }
-    // The border uses the failed tint: this is the destructive overlay, and it
-    // must not be mistaken at a glance for another overlay.
+    // Border and title use the accent like other overlays; the destructive
+    // intent is carried by the title and warning text, not by color.
     let mut edge = |x: usize, y: usize, ch: char| {
         if let Some(c) = out.get_mut(y * cols as usize + x) {
             c.ch = ch;
             c.combining = gwae_term::NO_COMBINING;
-            c.style.fg = pal.failed;
+            c.style.fg = pal.accent;
             c.style.bg = pal.surface;
             c.width = 1;
         }
@@ -624,7 +624,7 @@ pub(crate) fn draw_quit_confirm(
             }
         }
     };
-    text(oy + 1, &title, pal.failed, true);
+    text(oy + 1, &title, pal.accent, true);
     text(oy + 2, warn, pal.text, false);
     text(oy + 3, &help, pal.text, false);
 }

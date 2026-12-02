@@ -3,7 +3,7 @@
 //! ```toml
 //! [theme]
 //! accent = "#ff00ff"  # RGB hex
-//! failed = 9         # 256-color index
+//! label = 9          # 256-color index
 //! text = "default"    # the terminal's own color for this key
 //! ```
 //!
@@ -117,8 +117,6 @@ pub struct ThemeConfig {
     pub text: Option<Color>,
     /// Override: the big block-font label in placeholder boxes.
     pub label: Option<Color>,
-    /// Override: failed status tint.
-    pub failed: Option<Color>,
 }
 
 /// The table form, with the retired `preset` key accepted and dropped.
@@ -137,7 +135,6 @@ struct ThemeTable {
     /// `idle`). Accepted and dropped so old configs keep loading.
     #[allow(dead_code)]
     done: Option<de::IgnoredAny>,
-    failed: Option<Color>,
 }
 
 impl<'de> Deserialize<'de> for ThemeConfig {
@@ -176,7 +173,6 @@ impl<'de> Deserialize<'de> for ThemeConfig {
                     accent: t.accent,
                     text: t.text,
                     label: t.label,
-                    failed: t.failed,
                 })
             }
         }
@@ -207,9 +203,6 @@ impl ThemeConfig {
         if let Some(c) = self.label {
             p.label = c.color();
         }
-        if let Some(c) = self.failed {
-            p.failed = c.color();
-        }
         p
     }
 }
@@ -236,11 +229,11 @@ mod tests {
             theme: ThemeConfig,
         }
         let w: W =
-            toml::from_str("[theme]\naccent = \"#ff00ff\"\nfailed = 12\ntext = \"default\"\n")
+            toml::from_str("[theme]\naccent = \"#ff00ff\"\nlabel = 12\ntext = \"default\"\n")
                 .unwrap();
         let p = w.theme.resolve();
         assert_eq!(p.accent, CColor::Rgb(0xff, 0x00, 0xff));
-        assert_eq!(p.failed, CColor::Idx(12));
+        assert_eq!(p.label, CColor::Idx(12));
         assert_eq!(p.text, CColor::Default);
         assert_eq!(p.base, Palette::RETRO.base, "rest of retro is kept");
         assert_eq!(p.running, Palette::RETRO.running);
@@ -285,9 +278,9 @@ mod tests {
         struct W {
             theme: ThemeConfig,
         }
-        let w: W = toml::from_str("[theme]\ndone = \"#00ff00\"\nfailed = 11\n").unwrap();
+        let w: W = toml::from_str("[theme]\ndone = \"#00ff00\"\nlabel = 11\n").unwrap();
         let p = w.theme.resolve();
-        assert_eq!(p.failed, CColor::Idx(11), "live keys still apply");
+        assert_eq!(p.label, CColor::Idx(11), "live keys still apply");
         assert_eq!(p.idle, Palette::RETRO.idle);
     }
 
@@ -298,7 +291,7 @@ mod tests {
     }
 
     #[test]
-    fn removed_running_and_idle_keys_are_parse_errors() {
+    fn removed_status_tint_keys_are_parse_errors() {
         // The status tints are no longer configurable; with
         // deny_unknown_fields an old config naming them fails to parse.
         #[derive(Deserialize)]
@@ -306,7 +299,7 @@ mod tests {
         struct W {
             theme: ThemeConfig,
         }
-        for key in ["running", "idle"] {
+        for key in ["running", "idle", "failed"] {
             let src = format!("[theme]\n{key} = \"#ffffff\"\n");
             assert!(toml::from_str::<W>(&src).is_err(), "{key} must be rejected");
         }
