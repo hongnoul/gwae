@@ -1128,10 +1128,14 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                     if let Some(pid) = focused_pane(&layout) {
                                         if let Some(p) = panes.get_mut(&pid) {
                                             if p.grid.alternate_screen() {
-                                                let key: &[u8] =
-                                                    if d > 0 { b"\x1b[A" } else { b"\x1b[B" };
-                                                for _ in 0..d.abs().min(20) {
-                                                    let _ = p.writer.write_all(key);
+                                                if let Some(bytes) = alt_screen_scroll_chord(&ke) {
+                                                    let _ = p.writer.write_all(&bytes);
+                                                } else {
+                                                    let key: &[u8] =
+                                                        if d > 0 { b"\x1b[A" } else { b"\x1b[B" };
+                                                    for _ in 0..d.abs().min(20) {
+                                                        let _ = p.writer.write_all(key);
+                                                    }
                                                 }
                                                 let _ = p.writer.flush();
                                             } else if p.grid.scroll_by(d) {

@@ -151,6 +151,16 @@ pub(crate) fn key_bytes(ev: &KeyEvent) -> Vec<u8> {
     out
 }
 
+pub(crate) fn alt_screen_scroll_chord(ev: &KeyEvent) -> Option<Vec<u8>> {
+    let ctrl = ev.modifiers.contains(KeyModifiers::CONTROL);
+    match ev.code {
+        KeyCode::Char(c) if ctrl && physical_shift(ev) && c.is_ascii_alphabetic() => {
+            Some(key_bytes(ev))
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn handle_key(ev: &KeyEvent) -> Option<Cmd> {
     handle_key_with(&crate::keymap::current(), ev)
 }
@@ -356,6 +366,23 @@ mod tests {
                 "Ctrl+CapsLock+{c} must forward 0x{byte:02X} like plain Ctrl+{c}"
             );
         }
+    }
+
+    #[test]
+    fn alt_screen_ctrl_shift_jk_forwards_csi_u_not_arrows() {
+        let shift_ctrl = KeyModifiers::CONTROL | KeyModifiers::SHIFT;
+        assert_eq!(
+            alt_screen_scroll_chord(&KeyEvent::new(KeyCode::Char('k'), shift_ctrl)),
+            Some(b"\x1b[107;6u".to_vec())
+        );
+        assert_eq!(
+            alt_screen_scroll_chord(&KeyEvent::new(KeyCode::Char('J'), KeyModifiers::CONTROL)),
+            Some(b"\x1b[106;6u".to_vec())
+        );
+        assert_eq!(
+            alt_screen_scroll_chord(&KeyEvent::new(KeyCode::Up, KeyModifiers::ALT)),
+            None
+        );
     }
 
     #[test]
