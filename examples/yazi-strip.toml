@@ -5,11 +5,13 @@
 # command: any program. It gets GWAE_CWD_FILE and GWAE_CHOOSER_FILE, and
 #          whatever path it writes to either (chooser wins) is the pick.
 #          "" or "picker" keeps the built-in picker, "none" leaves the strip empty.
+# cwd:     where it starts, "~" by default. "spawn" uses the current spawn dir.
 # width:   column width while it runs ("full", "half", 80, ...).
 # then:    "agent", "shell", "none", or any command line. It runs in the
 #          picked directory with GWAE_PICKED and GWAE_PICKED_DIR set.
 
 [empty_strip]
 command = 'yazi --cwd-file="$GWAE_CWD_FILE" --chooser-file="$GWAE_CHOOSER_FILE"'
+cwd = "~"
 width = "full"
 then = "agent"

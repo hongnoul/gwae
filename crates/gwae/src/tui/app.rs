@@ -1466,7 +1466,11 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
             let run = cfg.empty_strip.run();
             if let crate::config::StripRun::Command(line) = run {
                 let row = layout.focus.row;
-                let start = spawn_dir.clone().or_else(|| std::env::current_dir().ok());
+                let start = cfg
+                    .empty_strip
+                    .start_dir()
+                    .or_else(|| spawn_dir.clone())
+                    .or_else(|| std::env::current_dir().ok());
                 let v = Viewport::new(cols);
                 let _ = layout.apply(Action::SpawnAgent, v, FollowScroll::default());
                 if let Some(pid) = focused_pane(&layout) {

@@ -38,6 +38,7 @@ fn default_spawn_in_focused_cwd() -> bool {
 #[serde(default)]
 pub struct EmptyStrip {
     pub command: String,
+    pub cwd: String,
     pub width: Width,
     pub then: String,
 }
@@ -46,6 +47,7 @@ impl Default for EmptyStrip {
     fn default() -> Self {
         EmptyStrip {
             command: String::new(),
+            cwd: "~".into(),
             width: Width::Preset(gwae_layout::Preset::Full),
             then: "agent".into(),
         }
@@ -73,6 +75,13 @@ impl EmptyStrip {
             "" | "picker" => StripRun::Picker,
             "none" | "off" => StripRun::Nothing,
             c => StripRun::Command(format!("exec {c}")),
+        }
+    }
+
+    pub fn start_dir(&self) -> Option<PathBuf> {
+        match self.cwd.trim() {
+            "" | "spawn" => None,
+            c => Some(crate::spawndir::expand(c)).filter(|p| p.is_dir()),
         }
     }
 
@@ -498,6 +507,8 @@ mod tests {
         let d = parse("");
         assert_eq!(d.empty_strip.run(), StripRun::Picker);
         assert_eq!(d.empty_strip.then(), StripThen::Agent);
+        assert_eq!(d.empty_strip.start_dir(), home_dir().filter(|h| h.is_dir()));
+        assert_eq!(parse("[empty_strip]\ncwd = \"spawn\"\n").empty_strip.start_dir(), None);
         assert_eq!(d.empty_strip.width, Width::Preset(gwae_layout::Preset::Full));
         let y = parse("[empty_strip]\ncommand = \"yazi --cwd-file=$GWAE_CWD_FILE\"\nwidth = \"half\"\nthen = \"nvim $GWAE_PICKED\"\n");
         assert_eq!(
