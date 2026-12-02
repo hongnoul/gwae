@@ -378,8 +378,7 @@ pub(crate) fn paint_center_minimap(
             let black = CColor::Rgb(0, 0, 0);
             for dy in 0..TILE_H {
                 for dx in 0..TILE_W {
-                    let ch = if dx == TILE_W / 2 && dy == TILE_H / 2 { '+' } else { ' ' };
-                    put(out, map_ox as u16 + dx, *gy + dy, ch, black, white, true);
+                    put(out, map_ox as u16 + dx, *gy + dy, ' ', black, white, true);
                 }
             }
         }
@@ -1283,7 +1282,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_strip_shows_white_plus_tile() {
+    fn empty_strip_shows_white_tile() {
         use gwae_layout::{Action, FollowScroll, Viewport};
         let (mut layout, _) = dashboard_layout(2);
         layout
@@ -1291,9 +1290,12 @@ mod tests {
             .unwrap();
         assert!(layout.row_is_empty(layout.focus.row));
         let out = paint_dashboard(&layout, &HudFacts::default(), 100, 24);
-        let plus: Vec<_> = out.iter().filter(|c| c.ch == '+').collect();
-        assert_eq!(plus.len(), 1);
-        assert_eq!(plus[0].style.bg, CColor::Rgb(255, 255, 255));
+        assert!(!out.iter().any(|c| c.ch == '+'));
+        let white = out
+            .iter()
+            .filter(|c| c.style.bg == CColor::Rgb(255, 255, 255))
+            .count();
+        assert_eq!(white, (TILE_W * TILE_H) as usize);
     }
 
     fn screen_rows(out: &[Cell], cols: u16) -> Vec<String> {
