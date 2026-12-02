@@ -899,7 +899,28 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                             hatchery_owner,
                                         );
                                     }
+                                    let before_row = layout.focus.row;
+                                    let src_cwd = if matches!(
+                                        a,
+                                        Action::FocusDown | Action::FocusLeft
+                                    ) {
+                                        focused_pane_cwd(
+                                            &layout,
+                                            &panes,
+                                            cfg.spawn_follows_focused_cwd(),
+                                            hatchery_owner,
+                                        )
+                                    } else {
+                                        None
+                                    };
                                     let _ = layout.apply(a, v, f);
+                                    if matches!(a, Action::FocusDown | Action::FocusLeft)
+                                        && layout.focus.row != before_row
+                                        && layout.row_is_empty(layout.focus.row)
+                                    {
+                                        let _ = layout.apply(Action::NewColumn, v, f);
+                                        pending_focused_cwd = src_cwd;
+                                    }
                                     needs_sync = true;
                                     dirty = true;
                                     if a == Action::KillPane {
