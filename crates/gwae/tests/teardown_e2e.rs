@@ -384,3 +384,47 @@ fn signal_death_preserves_the_exit_status() {
          supervisors read 128+signo, so exiting normally here would lie"
     );
 }
+
+/// The other half of the contract: a process that called `setsid(2)` has
+/// left the pane's terminal on purpose, and closing the pane must not kill it.
+///
+/// This is how shared daemons detach (the jcode server, tmux, ssh
+/// ControlMaster). The earlier `ppid` walk SIGKILLed such a daemon whenever
+/// the pane that happened to start it closed, which dropped every other
+/// pane's connection to it. tmux and screen leave a new session alone; so
+/// does gwae. macOS has no `setsid(1)`, so perl's POSIX binding stands in,
+/// shaped exactly like a jcode client starting its server: the parent stays
+/// alive in the pane and a forked child calls `setsid(2)` (forking first also
+/// matters because a job-control background job leads its own process group,
+/// and `setsid` refuses a group leader with EPERM). The daemon's `ppid` is
+/// therefore a pane process, which is precisely what the old walk followed.
+#[test]
+fn closing_a_pane_spares_a_setsid_daemon() {
+    const DAEMON: &str = "sleep 24608";
+    const JOB: &str = "sleep 24609";
+    let _reap_d = Reaper(DAEMON);
+    let _reap_j = Reaper(JOB);
+
+    let mut s = Session::start();
+    s.type_line(&format!(
+        "perl -MPOSIX -e 'if (fork) {{ sleep 60 }} else {{ setsid() or die; exec @ARGV }}' {DAEMON} >/dev/null 2>&1 &"
+    ));
+    s.type_line(&format!("nohup {JOB} >/dev/null 2>&1 &"));
+    wait_until_running(DAEMON);
+    wait_until_running(JOB);
+
+    // ⌥+q closes the only pane, and gwae exits through the full teardown.
+    s.writer.write_all(b"\x1bq").expect("write chord");
+    s.writer.flush().expect("flush");
+
+    assert!(
+        gone_within(JOB, Duration::from_secs(10)),
+        "the pane's nohupped job survived; session reaping must still catch it"
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        any_running(DAEMON),
+        "a setsid daemon was killed with the pane; it started its own session \
+         and must outlive the terminal like it does under tmux"
+    );
+}

@@ -6,6 +6,18 @@ changelog, updated per PR). The format is based on
 
 ## [Unreleased]
 
+### Fixed
+- **Closing a pane no longer kills shared daemons it happened to start.**
+  Teardown used to SIGKILL every `ppid` descendant of the pane, so a
+  `setsid` daemon whose parent was still in the pane died with it. The
+  shared jcode server is exactly that shape: the first jcode client to find
+  no server spawns one, so closing that pane dropped every other pane's
+  connection and they all "reloaded" onto a replacement. Reaping is now by
+  session (`getsid`): everything in the pane's session dies (foreground
+  work, `cmd &`, `nohup cmd &`, and orphans already reparented to init,
+  which the old walk missed), while anything that called `setsid` to start
+  its own session is left alone, the same contract tmux and screen keep.
+
 ## [1.9.0] - 2026-11-23
 
 ### Changed

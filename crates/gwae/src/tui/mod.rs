@@ -64,7 +64,7 @@ pub(crate) use platform::{
 };
 pub use pty::PtyPane;
 #[cfg(unix)]
-pub(crate) use pty::{adopt_pane, descendants};
+pub(crate) use pty::{adopt_pane, session_members};
 pub(crate) use pty::{
     feed_pane_output, kill_pane_tree, nudge_repaint, pane_grid_sizes, spawn_pane, sync_panes,
     PaneMsg, RepaintRestore,
