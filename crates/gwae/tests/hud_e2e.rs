@@ -217,7 +217,7 @@ fn focusing_attention_panes_never_turns_redraws_into_work() {
     loop {
         s.peek(50);
         let text = s.screen.visible_text();
-        if (1..=8).all(|n| text.contains(&format!("·{n}"))) {
+        if hud_tiles(&text, &["·"]) == 8 {
             break;
         }
         assert!(
@@ -247,7 +247,7 @@ fn focusing_attention_panes_never_turns_redraws_into_work() {
         }
         assert!(s.screen.visible_text().contains('╭'), "HUD must be visible");
         assert!(
-            s.screen.visible_text().contains("·1"),
+            hud_tiles(&s.screen.visible_text(), &["·"]) > 0,
             "plain pane tiles must be visible"
         );
         assert!(
@@ -273,7 +273,7 @@ fn focusing_attention_panes_never_turns_redraws_into_work() {
         s.screen.visible_text()
     );
     assert!(
-        s.screen.visible_text().contains("·1"),
+        hud_tiles(&s.screen.visible_text(), &["·"]) > 0,
         "the plain pane's tile must stay neutral: {}",
         s.screen.visible_text()
     );
@@ -410,14 +410,29 @@ fn option_digits_reach_the_pane_instead_of_jumping() {
 /// column prints `glyph + column number` (`»1`, `·2`, `!3`, ...), so the set
 /// of addresses present is the set of live columns.
 fn tile_addresses(text: &str) -> Vec<usize> {
-    (1..=16)
-        .filter(|n| {
-            let n = n.to_string();
-            ["»", "·", "!", "✗"]
-                .iter()
-                .any(|g| text.contains(&format!("{g}{n}")))
-        })
-        .collect()
+    (1..=hud_tiles(text, &["»", "·", "!", "✗"])).collect()
+}
+
+/// Count square dashboard tiles (`glyph + blank`) on rows inside the panel
+/// frame. Tiles carry no column number, so they are counted, not named.
+fn hud_tiles(text: &str, glyphs: &[&str]) -> usize {
+    let mut inside = false;
+    let mut n = 0;
+    for line in text.lines() {
+        if line.contains('╭') {
+            inside = true;
+            continue;
+        }
+        if line.contains('╰') {
+            break;
+        }
+        if inside {
+            for g in glyphs {
+                n += line.matches(&format!("{g} ")).count();
+            }
+        }
+    }
+    n
 }
 
 /// Reveal the dashboard and return the live column addresses.
@@ -861,7 +876,7 @@ fn terminal_dashboard_addresses_use_native_colors_without_palette_queries() {
             let found = (0..30).any(|y| {
                 (1..140)
                     .filter(|&x| {
-                        probe.cell(x, y).ch.is_ascii_digit()
+                        probe.cell(x, y).ch == ' '
                             && matches!(probe.cell(x - 1, y).ch, '»' | '·' | '!' | '✗')
                     })
                     .count()
@@ -894,7 +909,7 @@ fn terminal_dashboard_addresses_use_native_colors_without_palette_queries() {
         .find(|&y| {
             (1..140)
                 .filter(|&x| {
-                    grid.cell(x, y).ch.is_ascii_digit()
+                    grid.cell(x, y).ch == ' '
                         && matches!(grid.cell(x - 1, y).ch, '»' | '·' | '!' | '✗')
                 })
                 .count()
@@ -905,10 +920,7 @@ fn terminal_dashboard_addresses_use_native_colors_without_palette_queries() {
         for x in 0..140 {
             let c = grid.cell(x, y);
             // The dashboard's address signature is a status glyph + digit.
-            if c.ch.is_ascii_digit()
-                && x > 0
-                && matches!(grid.cell(x - 1, y).ch, '»' | '·' | '!' | '✗')
-            {
+            if c.ch == ' ' && x > 0 && matches!(grid.cell(x - 1, y).ch, '»' | '·' | '!' | '✗') {
                 addresses += 1;
                 // Retro chrome: tiles carry explicit RGB fills (white focus,
                 // full-intensity status tints) with black/white contrast ink,

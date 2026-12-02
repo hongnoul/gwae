@@ -178,6 +178,52 @@ pub fn build_scaled(layout: &Layout, map_w: u16, viewport_cols: u16, scale: Scal
     }
 }
 
+/// Uniform square tiles: every pane gets a `tile_w` x 1 tile (two cells by
+/// one row reads as a square on a typical 1:2 terminal cell), separated by
+/// `gap` blank cells. Strips are left-aligned, so the map is as wide as its
+/// longest strip. Real column widths are deliberately ignored.
+pub fn build_square(layout: &Layout, tile_w: u16, gap: u16) -> Minimap {
+    let mut cells = Vec::new();
+    let mut width = 0u16;
+    for (i, row) in layout.rows.iter().enumerate() {
+        let focus_row = layout.focus.row == row.id;
+        let mut x = 0u16;
+        for (ci, col) in row.columns.iter().enumerate() {
+            let panes = col.panes.as_slice();
+            for (pi, pid) in panes.iter().enumerate() {
+                if x > 0 {
+                    x += gap;
+                }
+                let status = layout
+                    .panes
+                    .get(pid)
+                    .map(|p| p.status)
+                    .unwrap_or(PaneStatus::Plain);
+                cells.push(MinimapCell {
+                    x,
+                    y: i as u16,
+                    w: tile_w,
+                    status,
+                    focus_row,
+                    focus_col: focus_row
+                        && ci == layout.focus.column
+                        && pi == layout.focus.pane.min(panes.len().saturating_sub(1)),
+                    pane: *pid,
+                    column: ci,
+                    pane_idx: pi,
+                });
+                x += tile_w;
+            }
+        }
+        width = width.max(x);
+    }
+    Minimap {
+        width,
+        height: layout.rows.len().max(1) as u16,
+        cells,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

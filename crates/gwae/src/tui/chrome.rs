@@ -260,48 +260,6 @@ pub(crate) fn tile_colors(bg: CColor, pal: &Palette) -> (CColor, CColor) {
     }
 }
 
-/// Render one minimap tile's `w` cells of text — spatial-only.
-///
-/// Only the geometry matters: status color already carries health, the tile's
-/// position carries which column/stack it is, and the address + glyph are the
-/// minimal addressing cue (`»2`). Title and age were dropped: they crowded the
-/// map and duplicated what the pane's own chrome already shows. The result is
-/// always exactly `w` characters, padded with blanks, so the caller can paint
-/// cell-for-cell.
-pub(crate) fn tile_text(w: u16, addr: &str, glyph: char) -> String {
-    let w = w as usize;
-    if w == 0 {
-        return String::new();
-    }
-    if w == 1 {
-        // One cell: status beats address. Which pane is *waiting* is worth
-        // more than which key jumps to it, and the tile's position still gives
-        // the column away.
-        return glyph.to_string();
-    }
-    let addr: String = if addr.chars().count() < w {
-        addr.to_string()
-    } else {
-        // A two-digit column on a two-cell tile: say "there is more here"
-        // rather than lying about which column this is.
-        "+".to_string()
-    };
-    let alen = addr.chars().count();
-    if w <= alen + 1 {
-        return format!("{glyph}{addr}");
-    }
-    // One cell after the address is a plain gap: status color already
-    // carries health, so no jump marker is painted.
-    let sep = ' ';
-    let mut s = String::new();
-    s.push(glyph);
-    s.push_str(&addr);
-    s.push(sep);
-    let pad = w.saturating_sub(s.chars().count());
-    s.extend(std::iter::repeat_n(' ', pad));
-    s.chars().take(w).collect()
-}
-
 /// The inclusive column-index range of a strip that is currently on screen,
 /// or `None` when the whole strip fits (in which case there is nothing to
 /// point out: the viewport *is* the strip).
@@ -401,33 +359,20 @@ pub(crate) fn plan_center_minimap(
         return None;
     }
 
-    // Strip gutter: just the strip number (windowed below with the map).
-    let all_gutter: Vec<String> = layout
-        .rows
-        .iter()
-        .enumerate()
-        .map(|(i, _)| format!("{}", i + 1))
-        .collect();
-    let gutter_w = all_gutter
-        .iter()
-        .map(|g| g.chars().count())
-        .max()
-        .unwrap_or(0)
-        .min(10) as u16;
-    // Frame + gutter + separating space, before the map gets its budget.
-    let chrome_w = 2 + gutter_w + u16::from(gutter_w > 0);
-    // Tight, not padded: each tile is exactly its content (glyph + address,
-    // e.g. `»12`), so the map is only as wide as the widest strip needs.
-    // `minimap.max_width` still caps the *corner overlay*; the centered panel
-    // treats it as a ceiling, never a floor. Never more than two-thirds of
-    // the screen, so the session stays visible around it.
-    let want = (WIDTH_PER_TILE * layout_widest_strip(layout) as u16).min(mm.max_width);
-    let room = cols.saturating_sub(chrome_w + 4).max(1);
-    let width = want.min(room).min(cols * 2 / 3).max(1);
-    // Proportional, not stretched: on the centered panel the strips are read
-    // against each other, and stretching a two-column strip to the width of a
-    // six-column one makes the short strip look long.
-    let map = minimap::build_scaled(layout, width, cols, minimap::Scale::Proportional);
+    // No strip gutter: tiles carry no identifiers, position says it all.
+    let all_gutter: Vec<String> = Vec::new();
+    let gutter_w = 0u16;
+    let room = cols.saturating_sub(2 + 4).min(cols * 2 / 3).max(1);
+    // Every pane is the same square tile (2 cells x 1 row), one blank cell
+    // apart; squeeze out the gap, then fall back to proportional widths only
+    // when even gapless squares cannot fit.
+    let mut map = minimap::build_square(layout, 2, 1);
+    if map.width > room {
+        map = minimap::build_square(layout, 2, 0);
+    }
+    if map.width > room {
+        map = minimap::build_scaled(layout, room, cols, minimap::Scale::Proportional);
+    }
     let capacity = mm.max_rows.min(map.height).min(rows.saturating_sub(6));
     if capacity == 0 || map.width == 0 {
         return None;
@@ -458,7 +403,6 @@ pub(crate) fn plan_center_minimap(
         .collect();
     // Rebase the shown tiles so `y = 0` is the first visible strip: paint
     // and click-to-focus both index into the window, not the full layout.
-    let mut map = map;
     if start > 0 || (map.height as usize) > shown_rows as usize {
         map.cells
             .retain(|c| (c.y as usize) >= start && (c.y as usize) < end);
@@ -535,25 +479,6 @@ pub(crate) fn plan_center_minimap(
 
 pub(crate) fn has_attention(layout: &Layout) -> bool {
     layout.panes.values().any(|p| p.status.is_attention())
-}
-
-/// Cells the centered dashboard would like per column — spatial-only tiles
-/// need only glyph+address, so 5 (e.g. `»12 `) is enough. A target,
-/// not a guarantee: narrow terminals get less and [`tile_text`] degrades
-/// accordingly.
-pub(crate) const WIDTH_PER_TILE: u16 = 5;
-
-/// The most columns any single strip has. Sizing the map by this (rather than
-/// by the focused strip) keeps the panel from resizing under the user's eyes
-/// as focus moves between strips of different lengths.
-pub(crate) fn layout_widest_strip(layout: &Layout) -> usize {
-    layout
-        .rows
-        .iter()
-        .map(|r| r.columns.len())
-        .max()
-        .unwrap_or(1)
-        .max(1)
 }
 
 /// Which pane a click at `(x, y)` lands on, given a drawn dashboard. `None`
@@ -697,26 +622,18 @@ pub(crate) fn paint_center_minimap(
         let neutral = !matches!(bgc, CColor::Rgb(..));
         let (fg, bgc) = tile_colors(bgc, pal);
         let gy = plan.row_y[tile.y as usize] as usize;
+        // A square with no identifier: color carries status and focus, the
+        // leading status glyph keeps it legible without color.
         let glyph = status_glyph(tile.status);
-        let addr = if tile.pane_idx == 0 {
-            format!("{}", tile.column + 1)
-        } else {
-            "·".to_string()
-        };
-        let text = tile_text(tile.w, &addr, glyph);
-        for (dx, ch) in text.chars().enumerate() {
+        for dx in 0..tile.w as usize {
             let x = map_ox + tile.x as usize + dx;
-            // Bold the leading `glyph + address` signature: it is what the
-            // eye lands on when scanning a row of abutting tiles. The whole
-            // focused tile is bold so focus survives palette-neutral fills
-            // with no underline.
-            let sig = dx <= addr.chars().count() || tile.focus_col;
+            let ch = if dx == 0 { glyph } else { ' ' };
             let ink = if neutral && ch == glyph {
                 status_fg(tile.status)
             } else {
                 fg
             };
-            put(out, x as u16, gy as u16, ch, ink, bgc, sig);
+            put(out, x as u16, gy as u16, ch, ink, bgc, tile.focus_col);
         }
     }
     // Viewport ruler: which columns of each strip are actually on screen.
@@ -1639,52 +1556,6 @@ mod tests {
     }
 
     #[test]
-    fn tile_text_degrades_in_a_fixed_order_as_the_tile_narrows() {
-        // Spatial-only: glyph, address, gap, then padding.
-        let wide = tile_text(16, "2", '!');
-        assert_eq!(wide.chars().count(), 16, "always exactly the tile width");
-        assert!(wide.starts_with("!2 "), "got {wide:?}");
-        assert!(
-            wide.trim().ends_with('2') || wide.contains("!2"),
-            "glyph and address kept, got {wide:?}"
-        );
-        // The gap cell is always blank: no jump marker is painted.
-        let plain = tile_text(16, "2", '!');
-        assert_eq!(plain, format!("!2 {}", " ".repeat(13)), "got {plain:?}");
-        // Narrower still padded blanks, glyph/address/sep always readable.
-        let mid = tile_text(6, "2", '!');
-        assert_eq!(mid.chars().count(), 6);
-        assert_eq!(mid, "!2    ", "glyph, address, gap, padding");
-        // Tight: still glyph + address when 3 cells.
-        let tight = tile_text(4, "2", '!');
-        assert_eq!(tight.chars().count(), 4);
-        assert!(
-            tight.starts_with("!2"),
-            "glyph outlives everything: {tight:?}"
-        );
-        // Two cells: glyph + address. One cell: the status alone, since a
-        // waiting pane matters more than which key jumps to it.
-        assert_eq!(tile_text(2, "2", '!'), "!2");
-        assert_eq!(tile_text(1, "2", '!'), "!");
-        // Two-digit columns fit when there is room and degrade to `+` when
-        // there is not: a `1 0` chord addresses column 10, so the map must
-        // not silently claim it is column 1.
-        assert!(tile_text(4, "10", '\u{bb}').starts_with("\u{bb}10"));
-        assert_eq!(tile_text(2, "10", '\u{bb}'), "\u{bb}+");
-        assert_eq!(tile_text(3, "10", '\u{bb}'), "\u{bb}10");
-        // Whatever the width, the tile is exactly that many cells.
-        for w in 1..=24u16 {
-            assert_eq!(
-                tile_text(w, "12", '\u{bb}').chars().count(),
-                w as usize,
-                "width {w}"
-            );
-        }
-        // The sep cell is always a blank gap.
-        assert_eq!(tile_text(3, "1", '»'), "»1 ");
-    }
-
-    #[test]
     fn short_title_keeps_the_part_that_identifies_the_pane() {
         // The shell's `user@host: ~/dir` convention is nearly all chrome.
         assert_eq!(short_title("justin@mac: ~/git/gwae"), "gwae");
@@ -1953,11 +1824,6 @@ mod tests {
         let plan = plan_center_minimap(100, 24, &layout, &mm).expect("dashboard fits");
         assert_eq!(plan.row_y.len(), 3, "capped at max_rows");
         assert_eq!(plan.hidden_before, 7, "seven strips scrolled off the top");
-        assert_eq!(
-            plan.gutter,
-            vec!["8", "9", "10"],
-            "gutter names the shown strips"
-        );
         assert!(
             plan.map.cells.iter().any(|c| c.focus_row),
             "the focused strip must be in the window"
@@ -1989,11 +1855,6 @@ mod tests {
         // in the middle row, both arrows in the truncation note.
         layout.focus.row = layout.rows[5].id;
         let mid = plan_center_minimap(100, 24, &layout, &mm).expect("dashboard fits");
-        assert_eq!(
-            mid.gutter,
-            vec!["5", "6", "7"],
-            "window centers on the focused strip"
-        );
         assert_eq!(mid.hidden_before, 4, "four strips cut above");
         assert_eq!(mid.hidden, 7, "seven cut in total");
         let focus_pos = mid.map.cells.iter().find(|c| c.focus_row).map(|c| c.y);
@@ -2016,18 +1877,25 @@ mod tests {
     }
 
     #[test]
-    fn strips_are_labelled_by_number() {
-        let mut layout = Layout::default();
-        let r2 = layout.new_row();
-        let p = layout.alloc_pane();
-        layout.add_column(r2, gwae_layout::Width::Cells(20), vec![p]);
-        let r3 = layout.new_row();
-        let p2 = layout.alloc_pane();
-        layout.add_column(r3, gwae_layout::Width::Cells(20), vec![p2]);
+    fn dashboard_tiles_are_uniform_squares_without_identifiers() {
+        let (layout, _) = dashboard_layout(4);
         let plan = plan_center_minimap(100, 24, &layout, &crate::config::Minimap::default())
             .expect("dashboard fits");
-        assert_eq!(plan.gutter[1], "2");
-        assert_eq!(plan.gutter[2], "3");
+        assert!(
+            plan.gutter_w == 0 && plan.gutter.is_empty(),
+            "no strip numbers"
+        );
+        assert!(plan.map.cells.iter().all(|c| c.w == 2), "every tile is 2x1");
+        let out = paint_dashboard(&layout, &HudFacts::default(), 100, 24);
+        let r = plan.rect;
+        for y in r.y + 1..r.y + r.h - 1 {
+            for x in r.x + 1..r.x + r.w - 1 {
+                let c = out[y as usize * 100 + x as usize].ch;
+                if plan.row_y.contains(&y) {
+                    assert!(!c.is_ascii_digit(), "no digits on tile rows");
+                }
+            }
+        }
     }
 
     #[test]
