@@ -47,6 +47,7 @@ pub(crate) fn draw_art(out: &mut [Cell], cols: u16, rect: Rect, lines: &[String]
 pub(crate) struct HudFacts {
     pub(crate) build: Option<BuildPill>,
     pub(crate) held: Option<String>,
+    pub(crate) cwd: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,6 +79,38 @@ pub(crate) fn stamp_build_pill(
     let y = rect.y as usize;
     let start = rect.x as usize + (rect.w as usize - n) / 2;
     for (i, ch) in badge.chars().enumerate() {
+        let idx = y * cols as usize + start + i;
+        let Some(c) = out.get_mut(idx) else { continue };
+        c.ch = ch;
+        c.combining = gwae_term::NO_COMBINING;
+        c.style.fg = Palette::muted(pal.text);
+        c.style.bold = false;
+    }
+}
+
+pub(crate) fn stamp_cwd_line(
+    out: &mut [Cell],
+    cols: u16,
+    rect: super::Rect,
+    pal: &Palette,
+    cwd: &str,
+) {
+    if rect.h == 0 || rect.w < 8 {
+        return;
+    }
+    let max = rect.w as usize - 4;
+    let chars: Vec<char> = cwd.chars().collect();
+    let text: String = if chars.len() + 2 <= max {
+        format!(" {cwd} ")
+    } else {
+        let keep = max.saturating_sub(3);
+        let tail: String = chars[chars.len() - keep..].iter().collect();
+        format!(" …{tail} ")
+    };
+    let n = text.chars().count();
+    let y = rect.y as usize;
+    let start = rect.x as usize + (rect.w as usize - n) / 2;
+    for (i, ch) in text.chars().enumerate() {
         let idx = y * cols as usize + start + i;
         let Some(c) = out.get_mut(idx) else { continue };
         c.ch = ch;
@@ -408,6 +441,8 @@ pub(crate) fn paint_center_minimap(
     };
     if let Some(pill) = facts.build {
         stamp_build_pill(out, cols, halo, pal, pill);
+    } else if let Some(cwd) = facts.cwd.as_deref() {
+        stamp_cwd_line(out, cols, halo, pal, cwd);
     }
     if let Some(held) = facts.held.as_deref() {
         stamp_held_note(out, cols, halo, pal, held);
