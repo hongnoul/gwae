@@ -170,7 +170,7 @@ pub(crate) fn plan_center_minimap(
     let all_gutter: Vec<String> = Vec::new();
     let gutter_w = 0u16;
     let room = cols.saturating_sub(2 + 4).min(cols * 2 / 3).max(1);
-    let mut map = minimap::build_square(layout, 2, 0);
+    let mut map = minimap::build_square(layout, 3, 0);
     if map.width > room {
         map = minimap::build_scaled(layout, room, cols, minimap::Scale::Proportional);
     }
@@ -652,7 +652,7 @@ mod tests {
         let rgb = Palette::default();
         draw_center_minimap(&mut out2, sc, sr, &single, &mm, &rgb, &HudFacts::default());
         let tile: Vec<&Cell> = out2.iter().filter(|c| c.style.bg == rgb.accent).collect();
-        assert_eq!(tile.len(), 2, "one pane still paints its 2-cell tile");
+        assert_eq!(tile.len(), 3, "one pane still paints its 3-cell tile");
         assert!(tile.iter().all(|c| c.ch == ' '), "the lone tile is blank");
     }
 
@@ -1006,7 +1006,7 @@ mod tests {
             plan.gutter_w == 0 && plan.gutter.is_empty(),
             "no strip numbers"
         );
-        assert!(plan.map.cells.iter().all(|c| c.w == 2), "every tile is 2x1");
+        assert!(plan.map.cells.iter().all(|c| c.w == 3), "every tile is 3x1");
         let out = paint_dashboard(&layout, &HudFacts::default(), 100, 24);
         let r = plan.rect;
         for y in r.y + 1..r.y + r.h - 1 {
