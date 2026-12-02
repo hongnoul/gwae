@@ -284,13 +284,9 @@ pub(crate) fn plan_center_minimap(
     let all_gutter: Vec<String> = Vec::new();
     let gutter_w = 0u16;
     let room = cols.saturating_sub(2 + 4).min(cols * 2 / 3).max(1);
-    // Every pane is the same square tile (2 cells x 1 row), one blank cell
-    // apart; squeeze out the gap, then fall back to proportional widths only
-    // when even gapless squares cannot fit.
-    let mut map = minimap::build_square(layout, 2, 1);
-    if map.width > room {
-        map = minimap::build_square(layout, 2, 0);
-    }
+    // Every pane is the same square tile (2 cells x 1 row), abutting with
+    // no gap; fall back to proportional widths only when squares cannot fit.
+    let mut map = minimap::build_square(layout, 2, 0);
     if map.width > room {
         map = minimap::build_scaled(layout, room, cols, minimap::Scale::Proportional);
     }
