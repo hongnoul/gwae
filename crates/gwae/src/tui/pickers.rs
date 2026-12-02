@@ -7,27 +7,59 @@ pub(crate) struct DirPicker {
     pub(crate) query: String,
     pub(crate) sel: usize,
     pub(crate) harness_label: String,
+    pub(crate) base: Option<std::path::PathBuf>,
+    pub(crate) hist: crate::spawndir::History,
+    pub(crate) deepened: Option<String>,
+    cache: std::cell::RefCell<Option<(String, usize, Vec<crate::spawndir::Candidate>)>>,
 }
 
 impl DirPicker {
+    pub(crate) fn new(
+        all: Vec<crate::spawndir::Candidate>,
+        harness_label: String,
+        base: Option<std::path::PathBuf>,
+        hist: crate::spawndir::History,
+    ) -> Self {
+        DirPicker {
+            all,
+            query: String::new(),
+            sel: 0,
+            harness_label,
+            base,
+            hist,
+            deepened: None,
+            cache: std::cell::RefCell::new(None),
+        }
+    }
     pub(crate) fn typed_candidate(&self) -> Option<crate::spawndir::Candidate> {
         let q = self.query.trim();
         if q.is_empty() {
             return None;
         }
-        let p = crate::spawndir::expand(q);
+        let mut p = crate::spawndir::expand(q);
+        if p.is_relative() {
+            if let Some(base) = &self.base {
+                p = base.join(p);
+            }
+        }
         if !p.is_dir() {
             return None;
         }
         let canon = p.canonicalize().unwrap_or_else(|_| p.clone());
         Some(crate::spawndir::Candidate {
             label: crate::spawndir::tilde(&canon),
+            project: false,
             path: canon,
             origin: "typed",
         })
     }
     pub(crate) fn shown(&self) -> Vec<crate::spawndir::Candidate> {
-        let mut base = crate::spawndir::filter(&self.all, &self.query);
+        if let Some((q, n, v)) = self.cache.borrow().as_ref() {
+            if *q == self.query && *n == self.all.len() {
+                return v.clone();
+            }
+        }
+        let mut base = crate::spawndir::rank(&self.all, &self.query, &self.hist);
         if let Some(typed) = self.typed_candidate() {
             let t = &typed.path;
             if let Some(pos) = base.iter().position(|c| &c.path == t) {
@@ -35,10 +67,28 @@ impl DirPicker {
             }
             base.insert(0, typed);
         }
+        *self.cache.borrow_mut() = Some((self.query.clone(), self.all.len(), base.clone()));
         base
     }
     pub(crate) fn current(&self) -> Option<crate::spawndir::Candidate> {
         self.shown().get(self.sel).cloned()
+    }
+    pub(crate) fn can_deepen(&self) -> bool {
+        !self.query.trim().is_empty() && self.deepened.as_deref() != Some(self.query.as_str())
+    }
+    pub(crate) fn deepen(&mut self) -> usize {
+        let found = crate::spawndir::deepen(self.base.as_deref(), &self.query, &self.all);
+        let n = found.len();
+        self.all.extend(found);
+        self.deepened = Some(self.query.clone());
+        self.sel = 0;
+        n
+    }
+    pub(crate) fn remember(&mut self, path: &std::path::Path) {
+        self.hist.record(path, &self.query);
+        if let Err(e) = self.hist.save() {
+            tracing::warn!("spawn history save error: {e}");
+        }
     }
     pub(crate) fn step(&mut self, d: i32) {
         let n = self.shown().len();
@@ -145,13 +195,20 @@ pub(crate) fn draw_dir_picker(
         true,
     );
     if shown.is_empty() {
+        let note = if pick.can_deepen() {
+            "no match · ⏎ searches deeper"
+        } else if pick.query.trim().is_empty() {
+            "no match"
+        } else {
+            "no match, even searching deeper"
+        };
         text(
             out,
             cols,
             lim,
             oy + 2,
             ox + 2,
-            "no match",
+            note,
             pal.label,
             pal.surface,
             false,
@@ -295,16 +352,18 @@ mod tests {
     #[test]
     fn dir_picker_keeps_long_directory_matches_visible() {
         let label = format!("~/work/{}/fresh-scaffold", "long-parent-".repeat(10));
-        let pick = DirPicker {
-            all: vec![crate::spawndir::Candidate {
+        let mut pick = DirPicker::new(
+            vec![crate::spawndir::Candidate {
                 path: std::path::PathBuf::from(&label),
                 label,
                 origin: "directory",
+                project: false,
             }],
-            query: "fresh-scaffold".into(),
-            sel: 0,
-            harness_label: String::new(),
-        };
+            String::new(),
+            None,
+            crate::spawndir::History::default(),
+        );
+        pick.query = "fresh-scaffold".into();
         for cols in [60, 80, 100] {
             let rows = 24;
             let mut out = vec![Cell::default(); cols as usize * rows as usize];

@@ -80,13 +80,9 @@ fn new_dir_picker(cfg: &Config, spawn_dir: Option<&std::path::Path>) -> DirPicke
         .first()
         .cloned()
         .unwrap_or_default();
-    let all = crate::spawndir::candidates(spawn_dir, &cfg.agent_dir, &[], &[]);
-    DirPicker {
-        all,
-        query: String::new(),
-        sel: 0,
-        harness_label,
-    }
+    let hist = crate::spawndir::History::load();
+    let all = crate::spawndir::candidates_with(spawn_dir, &cfg.agent_dir, &[], &[], &hist.paths());
+    DirPicker::new(all, harness_label, spawn_dir.map(|p| p.to_path_buf()), hist)
 }
 
 fn focused_pane_cwd(
@@ -829,12 +825,29 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                             dirty = true;
                             continue;
                         }
-                        let down_is_noop = layout.row_is_empty(layout.focus.row)
-                            && layout.rows.last().map(|r| r.id) == Some(layout.focus.row)
-                            && (matches!(ke.code, KeyCode::Char('\u{2206}'))
-                                || (ke.modifiers.contains(KeyModifiers::ALT)
-                                    && matches!(ke.code, KeyCode::Char('j'))));
-                        if pick_auto && down_is_noop {
+                        let nav_is_noop = match handle_key(&ke) {
+                            Some(Cmd::Act(
+                                a @ (Action::FocusLeft
+                                | Action::FocusRight
+                                | Action::FocusUp
+                                | Action::FocusDown
+                                | Action::MovePaneLeft
+                                | Action::MovePaneRight
+                                | Action::MovePaneUp
+                                | Action::MovePaneDown),
+                            )) => {
+                                let mut probe = layout.clone();
+                                let _ = probe.apply(
+                                    a,
+                                    Viewport::new(cols),
+                                    FollowScroll::default(),
+                                );
+                                probe.focus.row == layout.focus.row
+                                    && probe.rows.len() == layout.rows.len()
+                            }
+                            _ => false,
+                        };
+                        if pick_auto && dir_pick.is_some() && nav_is_noop {
                             continue;
                         }
                         if pick_auto
@@ -869,8 +882,12 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                     KeyCode::Enter => {
                                         if let Some(c) = pick.current() {
                                             chosen = Some((c.path, false));
+                                            close = true;
+                                        } else if pick.can_deepen() {
+                                            pick.deepen();
+                                        } else {
+                                            close = true;
                                         }
-                                        close = true;
                                     }
                                     KeyCode::Char('s') if alt => {
                                         if let Some(c) = pick.current() {
@@ -893,6 +910,9 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                     }
                                     _ => {}
                                 }
+                            }
+                            if let Some((path, _)) = &chosen {
+                                pick.remember(path);
                             }
                             let harness_for_save = pick.harness_label.clone();
                             let spawn_into_strip = pick_auto && chosen.is_some();

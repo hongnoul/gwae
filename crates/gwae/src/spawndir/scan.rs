@@ -15,6 +15,7 @@ pub(super) struct Found {
     pub project: bool,
 }
 
+#[cfg(test)]
 pub fn scan(roots: &[PathBuf], max_depth: usize, budget: usize) -> Vec<PathBuf> {
     discover(roots, max_depth, budget, None)
         .into_iter()
@@ -23,6 +24,7 @@ pub fn scan(roots: &[PathBuf], max_depth: usize, budget: usize) -> Vec<PathBuf> 
         .collect()
 }
 
+#[cfg(test)]
 pub(super) fn scan_directories(roots: &[PathBuf], max_depth: usize, budget: usize) -> Vec<PathBuf> {
     discover(roots, max_depth, budget, None)
         .into_iter()
