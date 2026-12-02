@@ -249,15 +249,15 @@ pub(crate) fn plan_center_minimap(
         0
     };
     let inner_w = map_row_w.max(note_w);
-    let bw = inner_w + 2;
-    let bh = body_rows + 2;
+    let bw = inner_w;
+    let bh = body_rows;
     if bw as u16 >= cols || bh as u16 >= rows {
         return None;
     }
     let ox = ((cols as usize).saturating_sub(bw)) / 2;
     let oy = ((rows as usize).saturating_sub(bh)) / 2;
-    let inner_ox = ox + 1;
-    let mut y = oy + 1;
+    let inner_ox = ox;
+    let mut y = oy;
     let mut row_y = Vec::with_capacity(shown_rows as usize);
     let mut ruler_y = Vec::with_capacity(shown_rows as usize);
     for r in rulers.iter() {
@@ -454,11 +454,17 @@ pub(crate) fn paint_center_minimap(
             false,
         );
     }
+    let halo = Rect {
+        x: plan.rect.x.saturating_sub(1),
+        y: plan.rect.y.saturating_sub(1),
+        w: plan.rect.w + 2,
+        h: plan.rect.h + 2,
+    };
     if let Some(pill) = facts.build {
-        stamp_build_pill(out, cols, plan.rect, pal, pill);
+        stamp_build_pill(out, cols, halo, pal, pill);
     }
     if let Some(held) = facts.held.as_deref() {
-        stamp_held_note(out, cols, plan.rect, pal, held);
+        stamp_held_note(out, cols, halo, pal, held);
     }
 }
 
@@ -713,8 +719,8 @@ mod tests {
             assert_eq!(plan.note_y, None, "nothing cut, no note row");
             assert_eq!(
                 plan.rect.h as usize,
-                plan.row_y.len() + plan.ruler_y.iter().flatten().count() + 2,
-                "frame plus strip rows only"
+                plan.row_y.len() + plan.ruler_y.iter().flatten().count(),
+                "strip rows only"
             );
             let mut out = vec![Cell::default(); 100 * 24];
             paint_center_minimap(
@@ -744,7 +750,7 @@ mod tests {
         let lone = plan_center_minimap(100, 24, &single, &mm).expect("lone pane plans");
         assert_eq!(lone.row_y.len(), 1, "one tile row");
         assert_eq!(lone.map.cells.len(), 1, "one tile");
-        assert_eq!(lone.rect.h, 3, "frame plus one tile row");
+        assert_eq!(lone.rect.h, 1, "one tile row, no padding");
         let pid = single.panes.keys().next().copied().unwrap();
         assert_eq!(
             hud_pane_at(&lone, lone.map_ox, lone.row_y[0]),
@@ -892,19 +898,8 @@ mod tests {
             }
         }
         assert_eq!(hud_pane_at(&plan, plan.map_ox, y), Some(ids[0]));
-        assert_eq!(hud_pane_at(&plan, plan.rect.x, y), None, "frame");
-        assert_eq!(
-            hud_pane_at(&plan, plan.map_ox, plan.rect.y),
-            None,
-            "top frame"
-        );
-        let bottom = plan.rect.y + plan.rect.h - 1;
-        assert_eq!(
-            hud_pane_at(&plan, plan.map_ox, bottom),
-            None,
-            "bottom frame"
-        );
-        assert_eq!(y + 1, bottom, "panel shrank to frame + strip row");
+        assert_eq!(plan.rect.y, y, "no top padding");
+        assert_eq!(plan.rect.y + plan.rect.h, y + 1, "no bottom padding");
     }
 
     #[test]
@@ -964,12 +959,7 @@ mod tests {
                 ny > last_body,
                 "note below every strip/ruler row (focus {focus})"
             );
-            assert!(ny > plan.rect.y, "note below the top frame");
-            assert_eq!(
-                ny,
-                plan.rect.y + plan.rect.h - 2,
-                "note just above the bottom frame"
-            );
+            assert_eq!(ny, plan.rect.y + plan.rect.h - 1, "note is the last row");
             let mut out = vec![Cell::default(); 100 * 24];
             paint_center_minimap(
                 &mut out,
@@ -985,10 +975,10 @@ mod tests {
             assert!(row.contains(&note), "note painted on its row: {row:?}");
             let start = row.find(&note).unwrap();
             let start = row[..start].chars().count();
-            assert!(start > plan.rect.x as usize, "note clear of the left frame");
+            assert!(start >= plan.rect.x as usize, "note inside the box");
             assert!(
-                start + note.chars().count() < (plan.rect.x + plan.rect.w - 1) as usize + 1,
-                "note clear of the right frame"
+                start + note.chars().count() <= (plan.rect.x + plan.rect.w) as usize,
+                "note inside the box"
             );
         }
     }

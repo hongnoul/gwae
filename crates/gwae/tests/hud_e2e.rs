@@ -427,7 +427,7 @@ fn dashboard_has_no_footer() {
     let (x0, x1) = (t.first().unwrap().0, t.last().unwrap().0 + 2);
     let below: String = (x0..x1).map(|x| s.screen.cell(x, y).ch).collect();
     assert!(
-        below.trim().is_empty(),
+        !below.chars().any(char::is_alphanumeric),
         "no footer under the tiles: {below:?}"
     );
     for token in ["attention", "1-9 col", "hjkl", "keys"] {
