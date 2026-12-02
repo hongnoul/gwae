@@ -143,6 +143,9 @@ pub(crate) fn tile_colors(bg: CColor, pal: &Palette) -> (CColor, CColor) {
     }
 }
 
+pub(crate) const TILE_H: u16 = 3;
+pub(crate) const TILE_W: u16 = TILE_H * 2 + 1;
+
 pub(crate) struct HudPlan {
     pub(crate) rect: Rect,
     pub(crate) row_y: Vec<u16>,
@@ -170,11 +173,14 @@ pub(crate) fn plan_center_minimap(
     let all_gutter: Vec<String> = Vec::new();
     let gutter_w = 0u16;
     let room = cols.saturating_sub(2 + 4).min(cols * 2 / 3).max(1);
-    let mut map = minimap::build_square(layout, 3, 0);
+    let mut map = minimap::build_square(layout, TILE_W, 0);
     if map.width > room {
         map = minimap::build_scaled(layout, room, cols, minimap::Scale::Proportional);
     }
-    let capacity = mm.max_rows.min(map.height).min(rows.saturating_sub(6));
+    let capacity = mm
+        .max_rows
+        .min(map.height)
+        .min(rows.saturating_sub(6) / TILE_H);
     if capacity == 0 || map.width == 0 {
         return None;
     }
@@ -208,7 +214,7 @@ pub(crate) fn plan_center_minimap(
         map.height = shown_rows;
     }
 
-    let body_rows = shown_rows as usize + usize::from(hidden > 0);
+    let body_rows = shown_rows as usize * TILE_H as usize + usize::from(hidden > 0);
 
     let map_row_w = (gutter_w + u16::from(gutter_w > 0) + map.width) as usize;
     let hidden_after = hidden.saturating_sub(hidden_before);
@@ -230,7 +236,7 @@ pub(crate) fn plan_center_minimap(
     let mut row_y = Vec::with_capacity(shown_rows as usize);
     for _ in 0..shown_rows {
         row_y.push(y as u16);
-        y += 1;
+        y += TILE_H as usize;
     }
     let note_y = (hidden > 0).then_some(y as u16);
     Some(HudPlan {
@@ -262,7 +268,10 @@ pub(crate) fn truncation_note(before: usize, after: usize) -> String {
 }
 
 pub(crate) fn hud_pane_at(plan: &HudPlan, x: u16, y: u16) -> Option<PaneId> {
-    let ry = plan.row_y.iter().position(|r| *r == y)?;
+    let ry = plan
+        .row_y
+        .iter()
+        .position(|r| y >= *r && y < *r + TILE_H)?;
     plan.map
         .cells
         .iter()
@@ -369,9 +378,11 @@ pub(crate) fn paint_center_minimap(
         };
         let (fg, bgc) = tile_colors(bgc, pal);
         let gy = plan.row_y[tile.y as usize] as usize;
-        for dx in 0..tile.w as usize {
-            let x = map_ox + tile.x as usize + dx;
-            put(out, x as u16, gy as u16, ' ', fg, bgc, tile.focus_col);
+        for dy in 0..TILE_H as usize {
+            for dx in 0..tile.w as usize {
+                let x = map_ox + tile.x as usize + dx;
+                put(out, x as u16, (gy + dy) as u16, ' ', fg, bgc, tile.focus_col);
+            }
         }
     }
     if let Some(i) = layout
@@ -383,8 +394,11 @@ pub(crate) fn paint_center_minimap(
         if let Some(gy) = plan.row_y.get(i) {
             let white = CColor::Rgb(255, 255, 255);
             let black = CColor::Rgb(0, 0, 0);
-            for (dx, ch) in [' ', '+', ' '].into_iter().enumerate() {
-                put(out, map_ox as u16 + dx as u16, *gy, ch, black, white, true);
+            for dy in 0..TILE_H {
+                for dx in 0..TILE_W {
+                    let ch = if dx == TILE_W / 2 && dy == TILE_H / 2 { '+' } else { ' ' };
+                    put(out, map_ox as u16 + dx, *gy + dy, ch, black, white, true);
+                }
             }
         }
     }
@@ -652,7 +666,11 @@ mod tests {
         let rgb = Palette::default();
         draw_center_minimap(&mut out2, sc, sr, &single, &mm, &rgb, &HudFacts::default());
         let tile: Vec<&Cell> = out2.iter().filter(|c| c.style.bg == rgb.accent).collect();
-        assert_eq!(tile.len(), 3, "one pane still paints its 3-cell tile");
+        assert_eq!(
+            tile.len(),
+            (TILE_W * TILE_H) as usize,
+            "one pane still paints its full tile"
+        );
         assert!(tile.iter().all(|c| c.ch == ' '), "the lone tile is blank");
     }
 
@@ -665,7 +683,7 @@ mod tests {
             assert_eq!(plan.note_y, None, "nothing cut, no note row");
             assert_eq!(
                 plan.rect.h as usize,
-                plan.row_y.len(),
+                plan.row_y.len() * TILE_H as usize,
                 "strip rows only"
             );
             let mut out = vec![Cell::default(); 100 * 24];
@@ -696,7 +714,7 @@ mod tests {
         let lone = plan_center_minimap(100, 24, &single, &mm).expect("lone pane plans");
         assert_eq!(lone.row_y.len(), 1, "one tile row");
         assert_eq!(lone.map.cells.len(), 1, "one tile");
-        assert_eq!(lone.rect.h, 1, "one tile row, no padding");
+        assert_eq!(lone.rect.h, TILE_H, "one tile row, no padding");
         let pid = single.panes.keys().next().copied().unwrap();
         assert_eq!(
             hud_pane_at(&lone, lone.map_ox, lone.row_y[0]),
@@ -819,7 +837,7 @@ mod tests {
         }
         assert_eq!(hud_pane_at(&plan, plan.map_ox, y), Some(ids[0]));
         assert_eq!(plan.rect.y, y, "no top padding");
-        assert_eq!(plan.rect.y + plan.rect.h, y + 1, "no bottom padding");
+        assert_eq!(plan.rect.y + plan.rect.h, y + TILE_H, "no bottom padding");
     }
 
     #[test]
@@ -1006,7 +1024,7 @@ mod tests {
             plan.gutter_w == 0 && plan.gutter.is_empty(),
             "no strip numbers"
         );
-        assert!(plan.map.cells.iter().all(|c| c.w == 3), "every tile is 3x1");
+        assert!(plan.map.cells.iter().all(|c| c.w == TILE_W), "every tile is uniform");
         let out = paint_dashboard(&layout, &HudFacts::default(), 100, 24);
         let r = plan.rect;
         for y in r.y + 1..r.y + r.h - 1 {
