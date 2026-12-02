@@ -453,7 +453,7 @@ pub const DEFAULT_PICKER_BINDS: &[(&str, &str)] = &[
     ("tab", "down"),
     ("shift+tab", "up"),
     ("enter", "pick"),
-    ("/", "search"),
+    ("space", "search"),
     ("esc", "cancel"),
 ];
 
@@ -679,7 +679,7 @@ mod tests {
             Some(PickerCommand::Up)
         );
         assert_eq!(
-            km.picker_lookup(&ev(KeyCode::Char('/'), KeyModifiers::NONE)),
+            km.picker_lookup(&ev(KeyCode::Char(' '), KeyModifiers::NONE)),
             Some(PickerCommand::Search)
         );
         assert_eq!(

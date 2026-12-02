@@ -145,7 +145,7 @@ fn screen(s: &Session) -> Vec<String> {
 fn picker_open(s: &Session) -> bool {
     screen(s)
         .iter()
-        .any(|r| r.contains("/ to search") || r.contains('\u{258f}'))
+        .any(|r| r.contains("space to search") || r.contains('\u{258f}'))
 }
 
 #[test]
@@ -161,7 +161,7 @@ fn an_empty_strip_opens_the_lucky_dir_picker_and_escape_dismisses_it() {
         "an empty strip shows the spawn dir picker, got {:#?}",
         screen(&s)
     );
-    s.send(b"/");
+    s.send(b" ");
     std::thread::sleep(Duration::from_millis(300));
     let _ = s.drain();
     assert!(
@@ -173,7 +173,7 @@ fn an_empty_strip_opens_the_lucky_dir_picker_and_escape_dismisses_it() {
     std::thread::sleep(Duration::from_millis(300));
     let _ = s.drain();
     assert!(
-        screen(&s).iter().any(|r| r.contains("/ to search")),
+        screen(&s).iter().any(|r| r.contains("space to search")),
         "esc stops typing but keeps the picker, got {:#?}",
         screen(&s)
     );
@@ -226,7 +226,7 @@ fn enter_in_the_lucky_picker_runs_the_explorer_in_the_picked_dir_in_that_strip()
     s.send(b"\x1bj");
     std::thread::sleep(Duration::from_millis(500));
     let _ = s.drain();
-    s.send(b"/aprojects\r");
+    s.send(b" aprojects\r");
     assert!(
         wait_for(&mut s, "STRIP_AT_"),
         "enter runs the explorer right away, got {:#?}",

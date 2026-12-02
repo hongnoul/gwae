@@ -166,7 +166,7 @@ pub(crate) fn draw_dir_picker(
     let title = if pick.searching {
         format!(" {}\u{258f} ", pick.query)
     } else if pick.query.is_empty() {
-        " / to search ".to_string()
+        " space to search ".to_string()
     } else {
         format!(" {} ", pick.query)
     };
