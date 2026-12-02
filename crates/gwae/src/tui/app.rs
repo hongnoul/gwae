@@ -184,7 +184,10 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
             _ if !cfg.startup_pane.is_empty() => {
                 Layout::with_widths(&cfg.startup_pane.iter().map(|p| p.width).collect::<Vec<_>>())
             }
-            _ => Layout::new(cfg.startup_panes.max(1)),
+            _ => match cfg.default_column_width {
+                Some(w) => Layout::with_widths(&vec![w; cfg.startup_panes.max(1)]),
+                None => Layout::progressive(cfg.startup_panes.max(1)),
+            },
         },
     };
     if let Some(h) = &handover {

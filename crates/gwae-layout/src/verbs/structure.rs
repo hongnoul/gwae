@@ -190,8 +190,12 @@ impl Layout {
             .map(|c| c.panes.is_empty())
             .unwrap_or(false);
         if col_emptied {
+            let shrank_from = self.row(row).map(|r| r.columns.len()).unwrap_or(0);
             if let Some(r) = self.row_mut(row) {
                 r.columns.remove(col);
+            }
+            if shrank_from <= 4 {
+                self.autofit_row(row);
             }
         }
         let row_emptied = self.row_is_empty(row);
@@ -259,7 +263,11 @@ impl Layout {
     pub(super) fn apply_new_column(&mut self, viewport: Viewport, follow: FollowScroll) -> i32 {
         let pane = self.alloc_pane();
         let at = self.focus.column + 1;
+        let grew_from = self.focused_row().map(|r| r.columns.len()).unwrap_or(0);
         let col = self.insert_column(self.focus.row, at, Width::DEFAULT, vec![pane]);
+        if grew_from < 4 {
+            self.autofit_row(self.focus.row);
+        }
         self.focus.column = col;
         self.focus.pane = 0;
         self.remember_focus();

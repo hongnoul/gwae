@@ -47,6 +47,8 @@ pub struct Layout {
     pub row_focus: HashMap<RowId, PaneId>,
     next_row: RowId,
     next_pane: PaneId,
+    #[serde(default)]
+    pub autofit: bool,
 }
 impl Default for Layout {
     fn default() -> Self {
@@ -62,6 +64,37 @@ impl Layout {
         Layout::with_widths(&vec![width; strips])
     }
 
+    pub fn progressive(strips: usize) -> Self {
+        let width = Self::progressive_width(strips)
+            .unwrap_or(Width::Preset(crate::width::Preset::Quarter));
+        let mut layout = Layout::with_widths(&vec![width; strips]);
+        layout.autofit = true;
+        layout
+    }
+
+    pub fn progressive_width(columns: usize) -> Option<Width> {
+        use crate::width::Preset;
+        Some(Width::Preset(match columns {
+            1 => Preset::Full,
+            2 => Preset::Half,
+            3 => Preset::Third,
+            4 => Preset::Quarter,
+            _ => return None,
+        }))
+    }
+
+    pub fn autofit_row(&mut self, row: RowId) {
+        if !self.autofit {
+            return;
+        }
+        let Some(r) = self.row_mut(row) else { return };
+        if let Some(w) = Self::progressive_width(r.columns.len()) {
+            for c in r.columns.iter_mut() {
+                c.width = w;
+            }
+        }
+    }
+
     pub fn with_widths(widths: &[Width]) -> Self {
         let mut layout = Layout {
             rows: Vec::new(),
@@ -74,6 +107,7 @@ impl Layout {
             row_focus: HashMap::new(),
             next_row: 0,
             next_pane: 0,
+            autofit: false,
         };
         let row = layout.new_row();
         for width in widths {
