@@ -942,6 +942,9 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                         }
                     }
                     Ok(Event::Key(ke)) if ke.kind == KeyEventKind::Release => {
+                        if !is_alt_modifier(&ke) {
+                            destructive_held = None;
+                        }
                         if is_alt_modifier(&ke) && bare_alt_held {
                             bare_alt_held = false;
                             chord_alt_until = None;
