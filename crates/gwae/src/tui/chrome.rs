@@ -374,6 +374,19 @@ pub(crate) fn paint_center_minimap(
             put(out, x as u16, gy as u16, ' ', fg, bgc, tile.focus_col);
         }
     }
+    if let Some(i) = layout
+        .rows
+        .iter()
+        .position(|r| r.id == layout.focus.row && r.columns.is_empty())
+        .and_then(|i| i.checked_sub(plan.hidden_before))
+    {
+        if let Some(gy) = plan.row_y.get(i) {
+            let white = CColor::Rgb(255, 255, 255);
+            let black = CColor::Rgb(0, 0, 0);
+            put(out, map_ox as u16, *gy, '+', black, white, true);
+            put(out, map_ox as u16 + 1, *gy, ' ', black, white, true);
+        }
+    }
     if let Some(ny) = plan.note_y {
         let after = plan.hidden.saturating_sub(plan.hidden_before);
         let more = truncation_note(plan.hidden_before, after);
@@ -1266,6 +1279,20 @@ mod tests {
             layout.add_column(row, Width::Preset(Preset::Quarter), vec![p]);
         }
         (layout, ids)
+    }
+
+    #[test]
+    fn empty_strip_shows_white_plus_tile() {
+        use gwae_layout::{Action, FollowScroll, Viewport};
+        let (mut layout, _) = dashboard_layout(2);
+        layout
+            .apply(Action::FocusDown, Viewport::new(100), FollowScroll::default())
+            .unwrap();
+        assert!(layout.row_is_empty(layout.focus.row));
+        let out = paint_dashboard(&layout, &HudFacts::default(), 100, 24);
+        let plus: Vec<_> = out.iter().filter(|c| c.ch == '+').collect();
+        assert_eq!(plus.len(), 1);
+        assert_eq!(plus[0].style.bg, CColor::Rgb(255, 255, 255));
     }
 
     fn screen_rows(out: &[Cell], cols: u16) -> Vec<String> {
