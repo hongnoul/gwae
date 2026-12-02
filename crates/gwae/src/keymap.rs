@@ -70,9 +70,10 @@ fn shift_symbol(c: char) -> char {
 impl KeySpec {
     pub fn new(ctrl: bool, alt: bool, shift: bool, key: Key) -> KeySpec {
         let (shift, key) = match key {
-            Key::Char(c) if c.is_ascii_alphabetic() => {
-                (shift || c.is_ascii_uppercase(), Key::Char(c.to_ascii_lowercase()))
-            }
+            Key::Char(c) if c.is_ascii_alphabetic() => (
+                shift || c.is_ascii_uppercase(),
+                Key::Char(c.to_ascii_lowercase()),
+            ),
             Key::Char(c) if shift => (false, Key::Char(shift_symbol(c))),
             Key::Char(c) => (false, Key::Char(c)),
             k => (shift, k),

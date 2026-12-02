@@ -50,6 +50,25 @@ brew install hongnoul/tap/gwae
 
 **When to use gwae** (and [how it compares vs tmux and herdr](docs/when-to-use.md)): running several CLI coding agents at once, tmux panes shrinking into slivers, or wanting niri's scrolling layout in the terminal.
 
+## Keybindings
+
+Every chord is reprogrammable from `~/.config/gwae/gwae.toml`. Changes apply live.
+
+```toml
+[keys]
+"alt+n" = "new_column"
+"alt+enter" = "unbind"
+"alt+u" = "scroll_up:10"
+"ctrl+alt+x" = "kill_pane"
+
+[option_glyphs]
+"ħ" = "alt+h"
+```
+
+Keys are `ctrl`, `alt` (or `option`), `shift` plus a character or `enter`, `tab`, `esc`, `backspace`, `up`, `down`, `left`, `right`, `pageup`, `pagedown`, `home`, `end`, `delete`, `insert`, `space`, `f1` to `f24`.
+Commands: `focus_left/down/up/right`, `move_pane_left/down/up/right`, `spawn_agent`, `split_below`, `new_column`, `cycle_width`, `toggle_full_width`, `kill_pane`, `quit`, `explore`, `toggle_help`, `scroll_up[:N]`, `scroll_down[:N]`, and `unbind` to hand the chord back to the pane.
+`[option_glyphs]` maps characters macOS types for Option chords (US layout built in) to a key, so other layouts work. `gwae keys` prints the effective keymap and `gwae doctor` reports bad entries.
+
 ## Interactive tutorial
 
 <kbd>⌥</kbd> + <kbd>/</kbd> opens the cheat sheet.

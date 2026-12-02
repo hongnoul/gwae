@@ -360,6 +360,29 @@ mod tests {
     }
 
     #[test]
+    fn keys_table_rebinds_through_the_keymap() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let cfg = parse(
+            "[keys]\n\"alt+n\" = \"new_column\"\n\"alt+q\" = \"unbind\"\n\"alt+z\" = \"bogus\"\n[option_glyphs]\n\"ħ\" = \"alt+n\"\n",
+        );
+        let (km, warnings) = cfg.keymap();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        let new_col = Some(crate::keymap::Command::Act(gwae_layout::Action::NewColumn));
+        assert_eq!(
+            km.lookup(&KeyEvent::new(KeyCode::Char('n'), KeyModifiers::ALT)),
+            new_col
+        );
+        assert_eq!(
+            km.lookup(&KeyEvent::new(KeyCode::Char('ħ'), KeyModifiers::NONE)),
+            new_col
+        );
+        assert_eq!(
+            km.lookup(&KeyEvent::new(KeyCode::Char('q'), KeyModifiers::ALT)),
+            None
+        );
+    }
+
+    #[test]
     fn cheat_sheet_labels_name_the_platform_modifier() {
         let m = keys::mod_key();
         let ctrl = keys::ctrl_key();
