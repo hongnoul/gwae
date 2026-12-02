@@ -65,15 +65,7 @@ pub(crate) fn draw_dir_picker(
     } else {
         format!(" spawn dir [{}]: {}_ ", pick.harness_label, pick.query)
     };
-    let widest = shown
-        .iter()
-        .take(rows_shown)
-        .map(|c| c.label.chars().count() + 3)
-        .max()
-        .unwrap_or(0);
-    let bw = (widest.max(title.chars().count()) + 2)
-        .max((cols as usize * 3 / 5).max(60))
-        .min((cols as usize).saturating_sub(2));
+    let bw = (cols as usize / 2).max(20).min((cols as usize).saturating_sub(2));
     let bh = rows_shown + 3;
     if bw < 6 || (rows as usize) < bh + 2 {
         return;
