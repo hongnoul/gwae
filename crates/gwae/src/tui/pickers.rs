@@ -60,11 +60,7 @@ pub(crate) fn draw_dir_picker(
 ) {
     let shown = pick.shown();
     let rows_shown = shown.len().clamp(1, 6);
-    let title = if pick.harness_label.is_empty() {
-        format!(" spawn dir: {}_ ", pick.query)
-    } else {
-        format!(" spawn dir [{}]: {}_ ", pick.harness_label, pick.query)
-    };
+    let title = format!(" {}\u{258f} ", pick.query);
     let bw = (cols as usize / 2).max(20).min((cols as usize).saturating_sub(2));
     let bh = rows_shown + 3;
     if bw < 6 || (rows as usize) < bh + 2 {
@@ -318,7 +314,7 @@ mod tests {
                 .map(|row| row.iter().map(|cell| cell.ch).collect())
                 .collect();
             assert!(
-                lines.iter().any(|line| line.contains("spawn dir:")),
+                lines.iter().any(|line| line.contains("fresh-scaffold\u{258f}")),
                 "{cols}: {lines:?}"
             );
             assert!(

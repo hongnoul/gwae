@@ -268,7 +268,7 @@ fn the_picker_finds_projects_by_marker_whatever_the_layout() {
         "⌥+d should discover projects by marker, whatever the layout; got:\n{out}"
     );
     assert!(
-        out.contains("spawn dir"),
+        out.contains("\u{258f}"),
         "and the panel should name itself; got:\n{out}"
     );
     assert!(
@@ -338,8 +338,8 @@ fn assert_same_session_scaffold_is_pickable(relative: &str, visible_label: &str)
     let _ = s.drain();
     s.send(OPT_D);
     assert!(s
-        .drain_until("spawn dir", Duration::from_secs(8))
-        .contains("spawn dir"));
+        .drain_until("\u{258f}", Duration::from_secs(8))
+        .contains("\u{258f}"));
     s.send(b"\x1b");
     let _ = s.drain();
 
@@ -353,7 +353,7 @@ fn assert_same_session_scaffold_is_pickable(relative: &str, visible_label: &str)
     assert!(scaffold.is_dir());
 
     s.send(OPT_D);
-    let _ = s.drain_until("spawn dir", Duration::from_secs(8));
+    let _ = s.drain_until("\u{258f}", Duration::from_secs(8));
     s.send(b"fresh-scaffold");
     let out = s.drain_until(visible_label, Duration::from_secs(8));
     assert!(
@@ -445,7 +445,7 @@ fn native_paste_puts_a_path_into_the_picker_filter() {
     let mut s = Session::start(&root, "", "sleep 60", &root, &[]);
     let _ = s.drain();
     s.send(OPT_D);
-    let _ = s.drain_until("spawn dir", Duration::from_secs(8));
+    let _ = s.drain_until("\u{258f}", Duration::from_secs(8));
     s.send(b"\x1b[200~zznativeword\rignored-second-line\x1b[201~");
     let out = s.drain_until("zznativeword", Duration::from_secs(8));
     assert!(

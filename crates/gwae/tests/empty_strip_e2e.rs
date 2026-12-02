@@ -153,7 +153,7 @@ fn an_empty_strip_opens_the_spawn_dir_picker_and_enter_spawns_into_it() {
     let _ = s.drain();
     let shown = screen(&s);
     assert!(
-        shown.iter().any(|r| r.contains("spawn dir")),
+        shown.iter().any(|r| r.contains("\u{258f}")),
         "empty strip shows the spawn dir picker, got {shown:#?}"
     );
     s.send(b"aprojects\r");
@@ -161,7 +161,7 @@ fn an_empty_strip_opens_the_spawn_dir_picker_and_enter_spawns_into_it() {
     let _ = s.drain();
     let shown = screen(&s);
     assert!(
-        !shown.iter().any(|r| r.contains("spawn dir")),
+        !shown.iter().any(|r| r.contains("\u{258f}")),
         "enter closes the picker, got {shown:#?}"
     );
     assert!(
@@ -183,7 +183,7 @@ fn escape_dismisses_the_strip_picker_and_option_k_leaves_the_strip() {
     let _ = s.drain();
     let shown = screen(&s);
     assert!(
-        !shown.iter().any(|r| r.contains("spawn dir")),
+        !shown.iter().any(|r| r.contains("\u{258f}")),
         "esc dismisses the picker for this strip, got {shown:#?}"
     );
     assert!(
@@ -198,7 +198,7 @@ fn escape_dismisses_the_strip_picker_and_option_k_leaves_the_strip() {
     let _ = s.drain();
     let shown = screen(&s);
     assert!(
-        shown.iter().any(|r| r.contains("spawn dir")),
+        shown.iter().any(|r| r.contains("\u{258f}")),
         "re-entering the strip opens the picker again, got {shown:#?}"
     );
 }
@@ -216,7 +216,7 @@ fn option_j_on_the_last_empty_strip_keeps_the_picker() {
     let _ = s.drain();
     let shown = screen(&s);
     assert!(
-        shown.iter().any(|r| r.contains("spawn dir")),
+        shown.iter().any(|r| r.contains("\u{258f}")),
         "option j past the empty strip is ignored, got {shown:#?}"
     );
 }

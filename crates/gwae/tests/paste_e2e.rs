@@ -606,7 +606,7 @@ fn native_paste_cannot_confirm_quit_or_leak_to_the_pane() {
 fn native_paste_in_directory_picker_only_updates_the_filter() {
     let mut s = Session::start("");
     s.send(b"\x1bd");
-    s.wait_for("directory picker", |s| s.shown().contains("spawn dir"));
+    s.wait_for("directory picker", |s| s.shown().contains("\u{258f}"));
     s.native_paste("zznativepath\nnot-a-second-path\n");
     s.wait_for("pasted directory filter", |s| {
         s.shown().contains("zznativepath")
