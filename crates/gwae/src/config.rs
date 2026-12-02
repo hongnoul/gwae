@@ -440,8 +440,6 @@ pub struct Minimap {
     /// Maximum number of strips (rows) shown; extra strips are cut off. Used
     /// for `overlay` and the centered minimap shown while holding Option/Alt.
     pub max_rows: u16,
-    /// Draw the one-line status summary (above the map or in the HUD).
-    pub show_counts: bool,
 }
 
 impl Minimap {
@@ -474,7 +472,6 @@ impl Default for Minimap {
             mode: MinimapMode::default(),
             max_width: 32,
             max_rows: 6,
-            show_counts: true,
         }
     }
 }
@@ -648,6 +645,16 @@ mod tests {
         assert_eq!(parse("image_pane = \"auto\"").image_pane, ImagePane::Auto);
         assert_eq!(parse("image_pane = \"off\"").image_pane, ImagePane::Off);
         assert!(toml::from_str::<Config>("image_pane = \"tiles\"").is_err());
+    }
+
+    #[test]
+    fn retired_minimap_show_counts_is_ignored_not_fatal() {
+        // The dashboard footer tally is gone; an old config naming
+        // `show_counts` must still load with the rest of [minimap] applied.
+        for v in ["true", "false"] {
+            let cfg = parse(&format!("[minimap]\nshow_counts = {v}\nmax_rows = 4\n"));
+            assert_eq!(cfg.minimap.max_rows, 4);
+        }
     }
 
     #[test]

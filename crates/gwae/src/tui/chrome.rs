@@ -315,33 +315,11 @@ pub(crate) struct HudPlan {
     pub(crate) hidden: usize,
     /// Strips cut off above the shown window (0 when pinned to the top).
     pub(crate) hidden_before: usize,
-    /// Inner width, and the first inner row/column.
-    pub(crate) inner_w: usize,
+    /// The first inner column.
     pub(crate) inner_ox: usize,
-    /// Screen y of the tally row.
-    pub(crate) tally_y: Option<u16>,
-}
-
-/// The status tally shown in the dashboard footer: the pane count, then one
-/// `glyph count` segment per *reportable* status that has any panes.
-/// `Plain` panes count toward the total but get no segment: they carry no
-/// claim. Returned with the status rather than a color so the geometry pass
-/// can measure it without a palette.
-pub(crate) fn status_tally(layout: &Layout) -> Vec<(String, Option<PaneStatus>)> {
-    let statuses = [PaneStatus::Running, PaneStatus::Idle, PaneStatus::Failed];
-    let mut counts = [0usize; 3];
-    for p in layout.panes.values() {
-        if let Some(i) = statuses.iter().position(|s| *s == p.status) {
-            counts[i] += 1;
-        }
-    }
-    let mut out = vec![(format!("{}", layout.panes.len()), None)];
-    for (i, s) in statuses.iter().enumerate() {
-        if counts[i] > 0 {
-            out.push((format!(" {}{}", status_glyph_for(*s), counts[i]), Some(*s)));
-        }
-    }
-    out
+    /// Screen y of the `⋯ +N strips` truncation note: its own inner row
+    /// below the last strip (and its ruler), above the bottom frame row.
+    pub(crate) note_y: Option<u16>,
 }
 
 /// Lay out the ⌥-hold dashboard, or `None` when it cannot be shown.
@@ -419,17 +397,18 @@ pub(crate) fn plan_center_minimap(
         .collect();
     let ruler_rows = rulers.iter().filter(|r| r.is_some()).count();
     let body_rows = shown_rows as usize + ruler_rows + usize::from(hidden > 0);
-    let has_summary = mm.show_counts;
-    let footer_rows = usize::from(has_summary);
 
     let map_row_w = (gutter_w + u16::from(gutter_w > 0) + map.width) as usize;
-    let tally_w: usize = status_tally(layout)
-        .iter()
-        .map(|(t, _)| t.chars().count())
-        .sum();
-    let inner_w = map_row_w.max(if has_summary { tally_w } else { 0 });
+    let hidden_after = hidden.saturating_sub(hidden_before);
+    let note_w = if hidden > 0 {
+        truncation_note(hidden_before, hidden_after).chars().count()
+    } else {
+        0
+    };
+    // Wide enough for the truncation note too, so it never runs into the frame.
+    let inner_w = map_row_w.max(note_w);
     let bw = inner_w + 2;
-    let bh = body_rows + footer_rows + 2;
+    let bh = body_rows + 2;
     if bw as u16 >= cols || bh as u16 >= rows {
         return None;
     }
@@ -449,12 +428,8 @@ pub(crate) fn plan_center_minimap(
             ruler_y.push(None);
         }
     }
-    let mut fy = oy + 1 + body_rows;
-    let tally_y = has_summary.then(|| {
-        let at = fy as u16;
-        fy += 1;
-        at
-    });
+    // The note owns the last body row, reserved by `body_rows` above.
+    let note_y = (hidden > 0).then_some(y as u16);
     Some(HudPlan {
         rect: Rect {
             x: ox as u16,
@@ -471,10 +446,19 @@ pub(crate) fn plan_center_minimap(
         map,
         hidden,
         hidden_before,
-        inner_w,
         inner_ox,
-        tally_y,
+        note_y,
     })
+}
+
+/// The `⋯ +N strips` text for strips cut above/below the shown window.
+pub(crate) fn truncation_note(before: usize, after: usize) -> String {
+    let s = |n: usize| if n == 1 { "" } else { "s" };
+    match (before, after) {
+        (0, _) => format!("⋯ +{} strip{} ↓", after, s(after)),
+        (_, 0) => format!("⋯ +{} strip{} ↑", before, s(before)),
+        _ => format!("⋯ +{before}↑ +{after}↓"),
+    }
 }
 
 pub(crate) fn has_attention(layout: &Layout) -> bool {
@@ -534,15 +518,6 @@ pub(crate) fn paint_center_minimap(
 ) {
     let focus_color = pal.accent;
     let status_bg = |s: PaneStatus| pal.status(s);
-    let status_fg = |s: PaneStatus| pal.status(s);
-    let tally: Vec<(String, CColor)> = status_tally(layout)
-        .into_iter()
-        .map(|(t, s)| {
-            let c = s.map(status_fg).unwrap_or(pal.text);
-            (t, c)
-        })
-        .collect();
-    let tally_w: usize = tally.iter().map(|(t, _)| t.chars().count()).sum();
     let (ox, oy) = (plan.rect.x as usize, plan.rect.y as usize);
     let (bw, bh) = (plan.rect.w as usize, plan.rect.h as usize);
     let bg = pal.surface;
@@ -658,35 +633,17 @@ pub(crate) fn paint_center_minimap(
         }
     }
     // Truncation is never silent: strips cut off above/below are counted.
-    if plan.hidden > 0 {
+    if let Some(ny) = plan.note_y {
         let after = plan.hidden.saturating_sub(plan.hidden_before);
-        let more = match (plan.hidden_before, after) {
-            (0, _) => format!("⋯ +{} strip{} ↓", after, if after == 1 { "" } else { "s" }),
-            (_, 0) => format!(
-                "⋯ +{} strip{} ↑",
-                plan.hidden_before,
-                if plan.hidden_before == 1 { "" } else { "s" }
-            ),
-            _ => format!("⋯ +{}↑ +{}↓", plan.hidden_before, after),
-        };
+        let more = truncation_note(plan.hidden_before, after);
         write(
             out,
             inner_ox,
-            plan.tally_y.unwrap_or(plan.rect.y + plan.rect.h - 1) as usize - 1,
+            ny as usize,
             &more,
             Palette::muted(pal.text),
             false,
         );
-    }
-    // Footer: tallies centred on their own row.
-    if let Some(fy) = plan.tally_y {
-        let mut x = plan.inner_ox + (plan.inner_w.saturating_sub(tally_w)) / 2;
-        for (text, fg) in &tally {
-            for ch in text.chars() {
-                put(out, x as u16, fy, ch, *fg, bg, true);
-                x += 1;
-            }
-        }
     }
     if facts.dev {
         stamp_dev_badge(out, cols, plan.rect, pal);
@@ -992,8 +949,6 @@ pub(crate) fn draw_minimap(
         (focus_row.saturating_sub(height as usize / 2)).min(max_start)
     };
     let end = start.saturating_add(height as usize);
-    let hidden = (map.height as usize).saturating_sub(height as usize);
-    let hidden_after = hidden.saturating_sub(start);
     let ox = cols - map.width;
     let oy = rows - height;
     let put = |out: &mut [Cell], x: u16, y: u16, ch: char, fg: CColor, bg: CColor, bold: bool| {
@@ -1056,43 +1011,6 @@ pub(crate) fn draw_minimap(
         // Focused strip: a chevron in the gutter just left of the map row.
         if tile.focus_row && tile.x == 0 && ox > 0 {
             put(out, ox - 1, y, '❯', focus_color, CColor::Default, true);
-        }
-    }
-    // Summary bar above the map: total pane count plus per-status tallies
-    // (zero counts are skipped). Right-aligned flush with the map.
-    if mm.show_counts && oy > 0 {
-        let statuses = [PaneStatus::Running, PaneStatus::Idle, PaneStatus::Failed];
-        let mut counts = [0usize; 3];
-        for p in layout.panes.values() {
-            if let Some(i) = statuses.iter().position(|s| *s == p.status) {
-                counts[i] += 1;
-            }
-        }
-        // Segments: (text, fg). The total is dim; each tally is colored.
-        // A windowed map counts the cut strips so truncation reads.
-        let mut segs: Vec<(String, CColor)> = vec![(format!("{}", layout.panes.len()), pal.text)];
-        if hidden > 0 {
-            let note = match (start, hidden_after) {
-                (0, _) => format!(" +{hidden_after}↓"),
-                (_, 0) => format!(" +{start}↑"),
-                _ => format!(" +{start}↑+{hidden_after}↓"),
-            };
-            segs.push((note, Palette::muted(pal.text)));
-        }
-        for (i, s) in statuses.iter().enumerate() {
-            if counts[i] > 0 {
-                segs.push((format!(" {}{}", status_glyph(*s), counts[i]), status_fg(*s)));
-            }
-        }
-        let total_w: usize = segs.iter().map(|(t, _)| t.chars().count()).sum();
-        let y = oy - 1;
-        let mut x = cols.saturating_sub(total_w as u16);
-        let bar_bg = pal.surface;
-        for (text, fg) in segs {
-            for ch in text.chars() {
-                put(out, x, y, ch, fg, bar_bg, true);
-                x += 1;
-            }
         }
     }
 }
@@ -1178,18 +1096,9 @@ mod tests {
         // The focused strip carries a chevron in the gutter left of the map.
         assert_eq!(cell(7, 6).ch, '❯', "focused-strip chevron");
         assert_eq!(cell(7, 6).style.fg, accent);
-        // The summary bar sits directly above the map: total 5 panes, all
-        // plain -> just "5" right-aligned at the screen edge. Plain
-        // panes count toward the total but get no segment.
+        // No summary bar: the row above the map stays untouched.
         let bar: String = (0..40).map(|x| cell(x, 5).ch).collect();
-        assert!(
-            bar.trim_start().ends_with('5'),
-            "summary bar shows totals, got {bar:?}"
-        );
-        assert!(
-            !bar.contains('»') && !bar.contains('·'),
-            "no tally segments for plain panes, got {bar:?}"
-        );
+        assert!(bar.trim().is_empty(), "no summary bar, got {bar:?}");
         // Nothing above the summary bar is painted by the minimap.
         let above = cell(8, 4);
         assert_eq!(above.style.bg, CColor::Default);
@@ -1282,14 +1191,9 @@ mod tests {
         assert_eq!(cell(ox + 15, y).ch, '!', "attention glyph");
         assert_eq!(cell(ox + 23, y).ch, '✗', "failed glyph");
         assert_eq!(cell(ox + 31, y).ch, '!', "attention glyph");
-        // Summary counts every reportable status: 5 panes, 1 running
-        // (the strip-2 pane), 2 attention, 1 failed. The focused
-        // pane is Plain, so it contributes to the total but no segment.
+        // No status tally bar above the map.
         let bar: String = (0..cols).map(|x| cell(x, 5).ch).collect();
-        assert!(
-            bar.trim_start().ends_with("5 »1 !2 ✗1"),
-            "summary tallies by status, got {bar:?}"
-        );
+        assert!(bar.trim().is_empty(), "no summary bar, got {bar:?}");
     }
 
     #[test]
@@ -1319,10 +1223,7 @@ mod tests {
         assert!(cell(8, 7).style.bold, "focused tile reads via bold");
         assert_eq!(cell(7, 7).ch, '❯', "focused-strip chevron");
         let bar: String = (0..cols as usize).map(|x| cell(x, 4).ch).collect();
-        assert!(
-            bar.contains('↑'),
-            "summary counts strips cut above, got {bar:?}"
-        );
+        assert!(bar.trim().is_empty(), "no summary bar, got {bar:?}");
         // Middle focus centers the overlay window too: the chevron moves to
         // the middle row and the summary counts both cut sides.
         layout.focus.row = layout.rows[5].id;
@@ -1332,10 +1233,7 @@ mod tests {
         assert_eq!(mid_cell(7, 6).ch, '❯', "chevron follows focus mid-window");
         assert!(mid_cell(8, 6).style.bold, "focused tile reads via bold");
         let mid_bar: String = (0..cols as usize).map(|x| mid_cell(x, 4).ch).collect();
-        assert!(
-            mid_bar.contains('↑') && mid_bar.contains('↓'),
-            "both cut sides counted, got {mid_bar:?}"
-        );
+        assert!(mid_bar.trim().is_empty(), "no summary bar, got {mid_bar:?}");
     }
 
     #[test]
@@ -1493,17 +1391,19 @@ mod tests {
     }
 
     #[test]
-    fn center_minimap_footer_is_tally_only() {
-        // No key-hint row: the footer is the status tally, or nothing when
-        // counts are off. The panel carries no key help; `\u{2325}+/` owns that.
+    fn center_minimap_has_no_footer() {
+        // No footer at all: no tally, no key hints. The panel is the frame
+        // plus one row per strip; `\u{2325}+/` owns key help.
         let layout = Layout::default();
-        for show_counts in [true, false] {
-            let mm = crate::config::Minimap {
-                show_counts,
-                ..Default::default()
-            };
+        {
+            let mm = crate::config::Minimap::default();
             let plan = plan_center_minimap(100, 24, &layout, &mm).unwrap();
-            assert_eq!(plan.tally_y.is_some(), show_counts);
+            assert_eq!(plan.note_y, None, "nothing cut, no note row");
+            assert_eq!(
+                plan.rect.h as usize,
+                plan.row_y.len() + plan.ruler_y.iter().flatten().count() + 2,
+                "frame plus strip rows only"
+            );
             let mut out = vec![Cell::default(); 100 * 24];
             paint_center_minimap(
                 &mut out,
@@ -1520,20 +1420,20 @@ mod tests {
                     .any(|c| c.ch == ' ' && c.style.bg == Palette::default().accent),
                 "map remains visible"
             );
-            for token in ["1-9", "attention", "hjkl", "keys", "⌥+/"] {
+            for token in ["1-9", "attention", "hjkl", "keys", "⌥+/", "4"] {
                 assert!(
                     !text.contains(token),
                     "dashboard must not carry hints, found {token:?}"
                 );
             }
         }
-        // A lone pane still plans a one-tile dashboard with its tally.
+        // A lone pane still plans a one-tile dashboard.
         let single = Layout::new(1);
         let mm = crate::config::Minimap::default();
         let lone = plan_center_minimap(100, 24, &single, &mm).expect("lone pane plans");
         assert_eq!(lone.row_y.len(), 1, "one tile row");
         assert_eq!(lone.map.cells.len(), 1, "one tile");
-        assert!(lone.tally_y.is_some(), "lone tally stays");
+        assert_eq!(lone.rect.h, 3, "frame plus one tile row");
         // Clicking the lone tile resolves to the only pane, so the plan and
         // the click path agree even with nowhere else to focus.
         let pid = single.panes.keys().next().copied().unwrap();
@@ -1757,10 +1657,112 @@ mod tests {
             }
         }
         assert_eq!(hud_pane_at(&plan, plan.map_ox, y), Some(ids[0]));
-        // The frame and the tally row are not tiles.
+        // The frame rows above and below the strip are not tiles.
         assert_eq!(hud_pane_at(&plan, plan.rect.x, y), None, "frame");
-        if let Some(tally_y) = plan.tally_y {
-            assert_eq!(hud_pane_at(&plan, plan.map_ox, tally_y), None, "footer");
+        assert_eq!(
+            hud_pane_at(&plan, plan.map_ox, plan.rect.y),
+            None,
+            "top frame"
+        );
+        let bottom = plan.rect.y + plan.rect.h - 1;
+        assert_eq!(
+            hud_pane_at(&plan, plan.map_ox, bottom),
+            None,
+            "bottom frame"
+        );
+        // With no footer, the strip row sits directly above the bottom frame.
+        assert_eq!(y + 1, bottom, "panel shrank to frame + strip row");
+    }
+
+    #[test]
+    fn clicks_map_to_the_right_strip_after_a_truncation_note() {
+        // Ten one-pane strips, three shown, focus mid-window: every shown
+        // row still resolves to a pane of its own strip, and the note row
+        // resolves to nothing.
+        let mut layout = Layout::default();
+        for _ in 0..9 {
+            let r = layout.new_row();
+            let p = layout.alloc_pane();
+            layout.add_column(r, gwae_layout::Width::Cells(20), vec![p]);
+        }
+        layout.focus.row = layout.rows[5].id;
+        let mm = crate::config::Minimap {
+            max_rows: 3,
+            ..Default::default()
+        };
+        let plan = plan_center_minimap(100, 24, &layout, &mm).expect("dashboard fits");
+        for (i, y) in plan.row_y.iter().enumerate() {
+            let strip = &layout.rows[plan.hidden_before + i];
+            let panes: Vec<PaneId> = strip.columns.iter().flat_map(|c| c.panes.clone()).collect();
+            let got = hud_pane_at(&plan, plan.map_ox, *y).expect("tile under click");
+            assert!(panes.contains(&got), "row {i} maps to its own strip");
+        }
+        let ny = plan.note_y.expect("note row");
+        assert_eq!(
+            hud_pane_at(&plan, plan.map_ox, ny),
+            None,
+            "note row is not a tile"
+        );
+    }
+
+    #[test]
+    fn truncation_note_owns_its_inner_row() {
+        // Hidden strips below (focus top), above (focus bottom), and both
+        // (focus middle): the note sits on its own inner row, below every
+        // strip and ruler row, above the bottom frame, inside the frame.
+        let mut layout = Layout::default();
+        for _ in 0..9 {
+            let r = layout.new_row();
+            let p = layout.alloc_pane();
+            layout.add_column(r, gwae_layout::Width::Cells(20), vec![p]);
+        }
+        let mm = crate::config::Minimap {
+            max_rows: 3,
+            ..Default::default()
+        };
+        for (focus, before, after) in [(0usize, 0usize, 7usize), (9, 7, 0), (5, 4, 3)] {
+            layout.focus.row = layout.rows[focus].id;
+            let plan = plan_center_minimap(100, 24, &layout, &mm).expect("dashboard fits");
+            assert_eq!(plan.hidden_before, before, "focus {focus}");
+            assert_eq!(plan.hidden - plan.hidden_before, after, "focus {focus}");
+            let ny = plan.note_y.expect("hidden strips get a note");
+            let last_body = plan
+                .row_y
+                .iter()
+                .chain(plan.ruler_y.iter().flatten())
+                .max()
+                .copied()
+                .unwrap();
+            assert!(
+                ny > last_body,
+                "note below every strip/ruler row (focus {focus})"
+            );
+            assert!(ny > plan.rect.y, "note below the top frame");
+            assert_eq!(
+                ny,
+                plan.rect.y + plan.rect.h - 2,
+                "note just above the bottom frame"
+            );
+            let mut out = vec![Cell::default(); 100 * 24];
+            paint_center_minimap(
+                &mut out,
+                100,
+                24,
+                &layout,
+                &plan,
+                &Palette::default(),
+                &HudFacts::default(),
+            );
+            let note = truncation_note(before, after);
+            let row: String = (0..100).map(|x| out[ny as usize * 100 + x].ch).collect();
+            assert!(row.contains(&note), "note painted on its row: {row:?}");
+            let start = row.find(&note).unwrap();
+            let start = row[..start].chars().count();
+            assert!(start > plan.rect.x as usize, "note clear of the left frame");
+            assert!(
+                start + note.chars().count() < (plan.rect.x + plan.rect.w - 1) as usize + 1,
+                "note clear of the right frame"
+            );
         }
     }
 
@@ -2140,14 +2142,11 @@ mod tests {
     }
 
     #[test]
-    fn plain_panes_claim_nothing_in_tally_attention_or_glyphs() {
+    fn plain_panes_claim_nothing_in_attention_or_glyphs() {
         // The core `Plain` contract: fresh panes are neutral everywhere.
-        // No tally segment, no attention, `·` glyph, overlay tint.
+        // No attention, `·` glyph, overlay tint.
         let layout = Layout::default(); // 4 panes, all Plain
         assert!(!has_attention(&layout), "plain panes want nothing");
-        let tally = status_tally(&layout);
-        assert_eq!(tally.len(), 1, "total only, no segments: {tally:?}");
-        assert_eq!(tally[0].0, "4");
         assert_eq!(status_glyph_for(PaneStatus::Plain), '·');
         let pal = pal_accent(CColor::Idx(36));
         assert_eq!(pal.status(PaneStatus::Plain), pal.overlay);
@@ -2159,8 +2158,7 @@ mod tests {
             .flat_map(|c| c.panes.clone())
             .collect();
         mixed.panes.get_mut(&ids[0]).unwrap().status = PaneStatus::Running;
-        let tally = status_tally(&mixed);
-        assert_eq!(tally.len(), 2, "total + running: {tally:?}");
+        assert!(!has_attention(&mixed), "running wants nothing");
         assert!(!has_attention(&Layout::default()));
         mixed.panes.get_mut(&ids[1]).unwrap().status = PaneStatus::Idle;
         assert!(has_attention(&mixed), "one idle agent pane wants you");

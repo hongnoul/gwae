@@ -15,4 +15,3 @@ mode = "overlay"     # bottom-right corner minimap, tinted by OSC 133 agent stat
                      # (other values: "off" = hold ⌥ to reveal, "edge_ticks" = frame ticks)
 max_width = 32
 max_rows = 6
-show_counts = true

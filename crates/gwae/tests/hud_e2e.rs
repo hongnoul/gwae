@@ -871,7 +871,7 @@ fn held_kill_repeats_cannot_outrun_the_dashboard() {
 }
 
 #[test]
-fn dashboard_footer_is_tally_not_key_hints() {
+fn dashboard_has_no_footer() {
     let mut s = Session::start("");
     let _ = s.drain();
     widen(&mut s, 3);
@@ -879,7 +879,17 @@ fn dashboard_footer_is_tally_not_key_hints() {
     // after the hold lapses.
     let shown = visible(&reveal_raw(&mut s));
     assert!(panel_up(&s), "dashboard still appears: {shown:?}");
-    assert!(!tiles(&s).is_empty(), "tiles remain: {shown:?}");
+    let t = tiles(&s);
+    assert!(!t.is_empty(), "tiles remain: {shown:?}");
+    // No footer row: the row under the (single) strip row carries no tally
+    // text across the panel's span, only the panel fill.
+    let y = t.iter().map(|t| t.1).max().unwrap() + 1;
+    let (x0, x1) = (t.first().unwrap().0, t.last().unwrap().0 + 2);
+    let below: String = (x0..x1).map(|x| s.screen.cell(x, y).ch).collect();
+    assert!(
+        below.trim().is_empty(),
+        "no footer under the tiles: {below:?}"
+    );
     for token in ["attention", "1-9 col", "hjkl", "keys"] {
         assert!(
             !shown.contains(token),
