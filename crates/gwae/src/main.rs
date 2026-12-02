@@ -9,6 +9,7 @@ mod graphics_diacritics;
 mod graphics_host;
 mod graphics_legacy;
 mod graphics_stream;
+mod keymap;
 mod keys;
 mod latency;
 mod reap;

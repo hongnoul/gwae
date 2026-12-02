@@ -2,8 +2,6 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventState, KeyModifiers, ModifierK
 
 use gwae_layout::{Action, Layout, PaneId};
 
-const KEYBOARD_SCROLL_LINES: i32 = 3;
-
 pub(crate) fn is_alt_modifier(ev: &KeyEvent) -> bool {
     matches!(
         ev.code,
@@ -21,13 +19,6 @@ pub(crate) fn physical_shift(ev: &KeyEvent) -> bool {
         }
     }
     false
-}
-
-pub(crate) fn logical_char(ev: &KeyEvent) -> Option<char> {
-    match ev.code {
-        KeyCode::Char(c) => Some(c.to_ascii_lowercase()),
-        _ => None,
-    }
 }
 
 pub(crate) fn apply_native_option(ev: &KeyEvent, option_held: bool) -> KeyEvent {
@@ -161,115 +152,31 @@ pub(crate) fn key_bytes(ev: &KeyEvent) -> Vec<u8> {
 }
 
 pub(crate) fn handle_key(ev: &KeyEvent) -> Option<Cmd> {
+    handle_key_with(&crate::keymap::current(), ev)
+}
+
+pub(crate) fn handle_key_with(km: &crate::keymap::Keymap, ev: &KeyEvent) -> Option<Cmd> {
+    use crate::keymap::Command;
     if matches!(ev.code, KeyCode::Modifier(_)) {
         return Some(Cmd::None);
     }
+    match km.lookup(ev) {
+        Some(Command::Act(a)) => return Some(Cmd::Act(a)),
+        Some(Command::Explore) => return Some(Cmd::Explore),
+        Some(Command::ToggleHud) => return Some(Cmd::ToggleHud),
+        Some(Command::Quit) => return Some(Cmd::Quit),
+        Some(Command::Scroll(n)) => return Some(Cmd::ScrollBack(n)),
+        Some(Command::Passthrough) | None => {}
+    }
     let alt = ev.modifiers.contains(KeyModifiers::ALT);
-    let shift = physical_shift(ev);
-    let ctrl = ev.modifiers.contains(KeyModifiers::CONTROL);
-    use KeyCode::*;
-    if !alt && !ctrl {
-        match ev.code {
-            Char('\u{d3}') => return Some(Cmd::Act(Action::MovePaneLeft)),
-            Char('\u{d4}') => return Some(Cmd::Act(Action::MovePaneDown)),
-            Char('\u{f8ff}') => return Some(Cmd::Act(Action::MovePaneUp)),
-            Char('\u{d2}') => return Some(Cmd::Act(Action::MovePaneRight)),
-            Char('\u{bf}') => return Some(Cmd::ToggleHud),
-            _ => {}
-        }
-    }
-    if !alt && !ctrl && !shift {
-        match ev.code {
-            Char('\u{2026}') => return Some(Cmd::Act(Action::SpawnAgent)),
-            Char('\u{2d9}') => return Some(Cmd::Act(Action::FocusLeft)),
-            Char('\u{2206}') => return Some(Cmd::Act(Action::FocusDown)),
-            Char('\u{2da}') => return Some(Cmd::Act(Action::FocusUp)),
-            Char('\u{ac}') => return Some(Cmd::Act(Action::FocusRight)),
-
-            Char('\u{153}') => return Some(Cmd::Act(Action::KillPane)),
-            Char('\u{192}') => return Some(Cmd::Act(Action::ToggleFullWidth)),
-            Char('\u{2202}') => return Some(Cmd::Explore),
-            Char('\u{222b}') => return Some(Cmd::Act(Action::SplitBelow)),
-            Char('\u{f7}') => return Some(Cmd::ToggleHud),
-            _ => {}
-        }
-    }
-    if !alt {
-        if ctrl && shift {
-            match logical_char(ev) {
-                Some('k') => return Some(Cmd::ScrollBack(KEYBOARD_SCROLL_LINES)),
-                Some('j') => return Some(Cmd::ScrollBack(-KEYBOARD_SCROLL_LINES)),
-                _ => {}
+    if alt && physical_shift(ev) {
+        if let KeyCode::Char(raw) = ev.code {
+            if raw.is_ascii_alphabetic() {
+                let mut up = *ev;
+                up.code = KeyCode::Char(raw.to_ascii_uppercase());
+                return Some(Cmd::Input(key_bytes(&up)));
             }
         }
-        return Some(Cmd::Input(key_bytes(ev)));
-    }
-    if let Some(c) = logical_char(ev) {
-        if c == 'h' || c == 'j' || c == 'k' || c == 'l' {
-            return Some(if shift {
-                match c {
-                    'h' => Cmd::Act(Action::MovePaneLeft),
-                    'j' => Cmd::Act(Action::MovePaneDown),
-                    'k' => Cmd::Act(Action::MovePaneUp),
-                    'l' => Cmd::Act(Action::MovePaneRight),
-                    _ => unreachable!(),
-                }
-            } else {
-                match c {
-                    'h' => Cmd::Act(Action::FocusLeft),
-                    'j' => Cmd::Act(Action::FocusDown),
-                    'k' => Cmd::Act(Action::FocusUp),
-                    'l' => Cmd::Act(Action::FocusRight),
-                    _ => unreachable!(),
-                }
-            });
-        }
-        if shift && !matches!(c, 'q' | '/' | '?' | ';' | ':') {
-            let mut ev = *ev;
-            if let KeyCode::Char(raw) = ev.code {
-                ev.code = KeyCode::Char(raw.to_ascii_uppercase());
-            }
-            return Some(Cmd::Input(key_bytes(&ev)));
-        }
-        let act = match c {
-            ';' if !shift => return Some(Cmd::Act(Action::SpawnAgent)),
-            'b' => Some(Action::SplitBelow),
-            'r' => Some(Action::CycleWidth),
-            'f' => Some(Action::ToggleFullWidth),
-            'q' => {
-                if shift {
-                    return Some(Cmd::Quit);
-                } else {
-                    Some(Action::KillPane)
-                }
-            }
-            'd' => return Some(Cmd::Explore),
-            '/' | '?' => return Some(Cmd::ToggleHud),
-            _ => None,
-        };
-        if let Some(a) = act {
-            return Some(Cmd::Act(a));
-        }
-    }
-    if matches!(ev.code, Up | Down | PageUp | PageDown) {
-        let step = if shift || matches!(ev.code, PageUp | PageDown) {
-            20
-        } else {
-            3
-        };
-        return Some(match ev.code {
-            Up | PageUp => Cmd::ScrollBack(step),
-            _ => Cmd::ScrollBack(-step),
-        });
-    }
-    if matches!(ev.code, Left | Right) {
-        return Some(Cmd::Input(key_bytes(ev)));
-    }
-    if ev.code == Enter {
-        if shift {
-            return Some(Cmd::Input(key_bytes(ev)));
-        }
-        return Some(Cmd::Act(Action::NewColumn));
     }
     Some(Cmd::Input(key_bytes(ev)))
 }
