@@ -200,7 +200,7 @@ impl Layout {
             *self = Layout::default();
             return Ok(0);
         }
-        if row_emptied && self.focus.row == row {
+        if row_emptied && self.focus.row == row && self.rows.len() == 1 {
             self.focus.column = 0;
             self.focus.pane = 0;
             self.remember_focus();
