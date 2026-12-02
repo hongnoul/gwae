@@ -2,6 +2,8 @@ use super::render::chrome_rows;
 use super::*;
 use std::time::Duration;
 
+const DESTRUCTIVE_HOLD_WINDOW: Duration = Duration::from_millis(500);
+
 fn expand_cmd_tildes(cmd: &str) -> String {
     let home = crate::config::home_dir();
     cmd.split_whitespace()
@@ -321,6 +323,7 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
         native_modifier_poll_enabled(std::env::var("GWAE_NO_NATIVE_MODIFIERS").ok().as_deref());
     let mut bare_alt_held = false;
     let mut chord_alt_until: Option<Instant> = None;
+    let mut destructive_held: Option<(KeyCode, KeyModifiers, Instant)> = None;
     let mut last_alt_held = false;
     let mut hud_active: bool = cfg.startup_hud && !reloading;
     let mut hud_plan: Option<HudPlan> = None;
@@ -739,7 +742,15 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                             }
                         }
                         if quit_confirm {
-                            if ke.kind == KeyEventKind::Repeat {
+                            let now = Instant::now();
+                            let held = ke.kind == KeyEventKind::Repeat
+                                || destructive_held.is_some_and(|(code, mods, at)| {
+                                    code == ke.code
+                                        && mods == ke.modifiers
+                                        && now.duration_since(at) < DESTRUCTIVE_HOLD_WINDOW
+                                });
+                            if held {
+                                destructive_held = Some((ke.code, ke.modifiers, now));
                                 continue;
                             }
                             let confirmed = matches!(handle_key(&ke), Some(Cmd::Quit))
@@ -813,8 +824,20 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                             continue;
                         }
                         if let Some(cmd) = handle_key(&ke) {
-                            if ke.kind == KeyEventKind::Repeat && !cmd.is_repeatable() {
-                                continue;
+                            if !cmd.is_repeatable() {
+                                let now = Instant::now();
+                                let held = ke.kind == KeyEventKind::Repeat
+                                    || destructive_held.is_some_and(|(code, mods, at)| {
+                                        code == ke.code
+                                            && mods == ke.modifiers
+                                            && now.duration_since(at) < DESTRUCTIVE_HOLD_WINDOW
+                                    });
+                                destructive_held = Some((ke.code, ke.modifiers, now));
+                                if held {
+                                    continue;
+                                }
+                            } else {
+                                destructive_held = None;
                             }
                             match cmd {
                                 Cmd::Quit => {
