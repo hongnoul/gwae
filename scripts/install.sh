@@ -78,28 +78,34 @@ else
 fi
 artifact="gwae-${target}"
 
-url="https://github.com/${REPO}/releases/latest/download/${artifact}.tar.gz"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-manifest_ver=$(curl -fsSL "https://github.com/${REPO}/releases/latest" -o /dev/null -w '%{url_effective}' 2>/dev/null | grep -o '[^/]*$' || true)
-
-say "downloading ${manifest_ver:-latest release}..."
-curl -fsSL -o "$tmp/pkg.tar.gz" "$url" \
-  || die "download failed: $url"
-
-sha_tool="shasum -a 256"
-command -v shasum >/dev/null 2>&1 || sha_tool="sha256sum"
-if curl -fsSL "https://github.com/${REPO}/releases/latest/download/${artifact}.tar.gz.sha256" \
-    -o "$tmp/pkg.sha256" 2>/dev/null; then
-  expected=$(awk '{print $1}' "$tmp/pkg.sha256")
-  actual=$($sha_tool "$tmp/pkg.tar.gz" | awk '{print $1}')
-  [ "$expected" = "$actual" ] || die "checksum verification failed"
-  ok "checksum verified"
+if [ -n "${GWAE_LOCAL_BIN:-}" ]; then
+  [ -f "$GWAE_LOCAL_BIN" ] || die "GWAE_LOCAL_BIN not found: $GWAE_LOCAL_BIN"
+  say "using local binary ${GWAE_LOCAL_BIN}..."
+  cp "$GWAE_LOCAL_BIN" "$tmp/gwae"
 else
-  die "could not fetch ${artifact}.tar.gz.sha256; refusing to install without verification"
-fi
+  url="https://github.com/${REPO}/releases/latest/download/${artifact}.tar.gz"
+  manifest_ver=$(curl -fsSL "https://github.com/${REPO}/releases/latest" -o /dev/null -w '%{url_effective}' 2>/dev/null | grep -o '[^/]*$' || true)
 
-tar xzf "$tmp/pkg.tar.gz" -C "$tmp"
+  say "downloading ${manifest_ver:-latest release}..."
+  curl -fsSL -o "$tmp/pkg.tar.gz" "$url" \
+    || die "download failed: $url"
+
+  sha_tool="shasum -a 256"
+  command -v shasum >/dev/null 2>&1 || sha_tool="sha256sum"
+  if curl -fsSL "https://github.com/${REPO}/releases/latest/download/${artifact}.tar.gz.sha256" \
+      -o "$tmp/pkg.sha256" 2>/dev/null; then
+    expected=$(awk '{print $1}' "$tmp/pkg.sha256")
+    actual=$($sha_tool "$tmp/pkg.tar.gz" | awk '{print $1}')
+    [ "$expected" = "$actual" ] || die "checksum verification failed"
+    ok "checksum verified"
+  else
+    die "could not fetch ${artifact}.tar.gz.sha256; refusing to install without verification"
+  fi
+
+  tar xzf "$tmp/pkg.tar.gz" -C "$tmp"
+fi
 [ -f "$tmp/gwae" ] || die "archive did not contain a gwae binary"
 mkdir -p "$INSTALL_DIR"
 tmp_bin="$INSTALL_DIR/gwae.new.$$"
