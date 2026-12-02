@@ -381,6 +381,9 @@ fn spawn_pane_env(
         cb.env(k, v);
     }
     cb.env("GWAE_PANE", id.to_string());
+    if let Ok(exe) = std::env::current_exe() {
+        cb.env("GWAE_BIN", exe);
+    }
     cb.env("TERM", "xterm-256color");
     if host_cols > 0 {
         cb.env("GWAE_HOST_COLS", host_cols.to_string());
@@ -651,6 +654,21 @@ pub(crate) fn sync_panes(
             continue;
         }
         if let Some(spec) = typeahead.remove(&pid) {
+            if spec.input.trim().is_empty() {
+                let pane = spawn_pane_env(
+                    pid,
+                    "",
+                    &spec.env,
+                    size.cols,
+                    size.rows,
+                    tx.clone(),
+                    spec.cwd.as_deref().or(focused_cwd).or(cwd),
+                    geometry.1,
+                    geometry.0.cols,
+                )?;
+                panes.insert(pid, pane);
+                continue;
+            }
             let pane = spawn_shell_with_input(
                 pid,
                 &spec.input,

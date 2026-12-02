@@ -538,7 +538,7 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                     match focused_pane(&layout).filter(|p| Some(*p) != prev) {
                         Some(pid) => {
                             typeahead.insert(pid, req.spec());
-                            if let Some(p) = prev {
+                            if let Some(p) = prev.filter(|_| !req.spawn.focus) {
                                 let _ = layout.apply(Action::FocusPane(p), v, f);
                             }
                             tracing::info!(pid, "control: opened requested pane");

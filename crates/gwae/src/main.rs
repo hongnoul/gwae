@@ -151,7 +151,7 @@ fn run(cli: Cli, cfg: Config) -> Result<(), i32> {
                 code => Err(code),
             }
         }
-        Command::Spawn { argv } => match control::run_spawn(argv) {
+        Command::Spawn { argv, focus } => match control::run_spawn(argv, focus) {
             0 => Ok(()),
             code => Err(code),
         },

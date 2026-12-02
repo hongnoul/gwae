@@ -12,6 +12,7 @@ const DROPPED_ENV: &[&str] = &[
     "GWAE_PANE",
     "GWAE_SOCKET",
     "GWAE_HOST_COLS",
+    "GWAE_BIN",
     "TMUX",
     "TMUX_PANE",
     "TERM_SESSION_ID",
@@ -36,6 +37,8 @@ pub struct SpawnRequest {
     pub cwd: Option<PathBuf>,
     #[serde(default)]
     pub env: Vec<(String, String)>,
+    #[serde(default)]
+    pub focus: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -145,8 +148,8 @@ pub(crate) fn shell_line(argv: &[String]) -> String {
 }
 
 pub(crate) fn sanitize(mut req: SpawnRequest) -> Result<SpawnRequest, String> {
-    if req.argv.is_empty() || req.argv[0].trim().is_empty() {
-        return Err("empty argv".into());
+    if req.argv.first().is_some_and(|a| a.trim().is_empty()) {
+        return Err("empty command".into());
     }
     if req.argv.len() > MAX_ARGS {
         return Err(format!("too many arguments ({})", req.argv.len()));
@@ -378,7 +381,7 @@ fn send(path: &Path, req: &SpawnRequest) -> Result<u64, String> {
 }
 
 #[cfg(unix)]
-pub fn run_spawn(argv: Vec<String>) -> i32 {
+pub fn run_spawn(argv: Vec<String>, focus: bool) -> i32 {
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
     let target = match choose_target(&env, &discover) {
         Ok(t) => t,
@@ -394,6 +397,7 @@ pub fn run_spawn(argv: Vec<String>) -> i32 {
             .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
             .filter(|(k, v)| forwardable(k, v))
             .collect(),
+        focus,
     };
     match send(&target, &req) {
         Ok(pane) => {
@@ -408,7 +412,7 @@ pub fn run_spawn(argv: Vec<String>) -> i32 {
 }
 
 #[cfg(not(unix))]
-pub fn run_spawn(_argv: Vec<String>) -> i32 {
+pub fn run_spawn(_argv: Vec<String>, _focus: bool) -> i32 {
     eprintln!("gwae spawn: not supported on this platform");
     3
 }
@@ -509,13 +513,19 @@ mod tests {
     }
 
     #[test]
-    fn sanitize_rejects_empty_and_filters_env_and_cwd() {
+    fn sanitize_rejects_blank_commands_and_filters_env_and_cwd() {
         let base = SpawnRequest {
             argv: vec![],
             cwd: None,
             env: vec![],
+            focus: false,
         };
-        assert!(sanitize(base.clone()).is_err());
+        assert!(sanitize(base.clone()).is_ok(), "no argv opens a plain shell");
+        let blank = SpawnRequest {
+            argv: vec![" ".into()],
+            ..base.clone()
+        };
+        assert!(sanitize(blank).is_err());
         let req = SpawnRequest {
             argv: vec!["jcode".into(), "--resume".into(), "a b'c".into()],
             cwd: Some(PathBuf::from("relative/dir")),
@@ -527,10 +537,12 @@ mod tests {
                 ("TMUX".into(), "/t".into()),
                 ("NUL".into(), "a\0b".into()),
             ],
+            focus: true,
         };
         let got = sanitize(req).unwrap();
         assert_eq!(got.argv[2], "a b'c", "argv passes through byte-for-byte");
         assert_eq!(got.cwd, None, "a relative cwd is dropped");
         assert_eq!(got.env, vec![("JCODE_SOCKET".into(), "/s".into())]);
+        assert!(got.focus);
     }
 }

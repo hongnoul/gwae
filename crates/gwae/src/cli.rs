@@ -45,11 +45,12 @@ pub enum Command {
     },
     Doctor,
     Spawn {
+        #[arg(long, help = "Focus the new pane instead of staying in the current one")]
+        focus: bool,
         #[arg(
-            required = true,
             trailing_var_arg = true,
             allow_hyphen_values = true,
-            help = "The command and its arguments, typed into the new pane's shell"
+            help = "The command and its arguments, typed into the new pane's shell. Omit for a plain shell"
         )]
         argv: Vec<String>,
     },
