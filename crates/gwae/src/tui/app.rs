@@ -1596,12 +1596,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                 host_kitty_graphics.then_some(&mut host_images),
             );
             host_images.finish();
-            if let Some(pick) = &dir_pick {
-                draw_dir_picker(&mut frame, cols, rows, pick, &pal);
-            }
-            if quit_confirm {
-                draw_quit_confirm(&mut frame, cols, rows, layout_pane_count(&layout), &pal);
-            }
             if show_hud {
                 draw_center_hud(&mut frame, cols, rows, &pal);
             }
@@ -1609,6 +1603,12 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                 if let Some(plan) = &hud_plan {
                     paint_center_minimap(&mut frame, cols, rows, &layout, plan, &pal, &hud_facts);
                 }
+            }
+            if let Some(pick) = &dir_pick {
+                draw_dir_picker(&mut frame, cols, rows, pick, &pal);
+            }
+            if quit_confirm {
+                draw_quit_confirm(&mut frame, cols, rows, layout_pane_count(&layout), &pal);
             }
             buf.clear();
             paint(&mut buf, &frame, &last, cols, rows);
