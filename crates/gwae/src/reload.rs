@@ -296,12 +296,6 @@ fn first_line(e: &str) -> String {
     e.lines().next().unwrap_or(e).trim().to_string()
 }
 
-/// Small text badge stamped onto the bottom frame row of the Option HUD
-/// while dev mode is on (`GWAE_DEV_RELOAD=1`).
-/// Plain text, not a palette change, so stable
-/// sessions (no env) render a plain frame.
-pub const DEV_BADGE: &str = " DEV ";
-
 /// One pane, as it must be described to the next image of gwae.
 ///
 /// Deliberately tiny: a raw fd, the pid it belongs to, and the size it was

@@ -54,16 +54,13 @@ pub(crate) fn draw_art(out: &mut [Cell], cols: u16, rect: Rect, lines: &[String]
 }
 
 /// Everything the ⌥-hold overlay knows that the layout alone cannot tell it:
-/// the dev session badge and autobuild state.
+/// the dev autobuild state.
 ///
 /// It is a plain data bag built at the call site from the live PTY panes so
 /// the drawing code stays a pure function of the frame's facts, and so every
 /// decoration can be tested without spawning a pty.
 #[derive(Default)]
 pub(crate) struct HudFacts {
-    /// Whether this is a dev session (`GWAE_DEV_RELOAD=1`): stamps DEV onto
-    /// the bottom HUD frame row. Stable sessions render a plain frame.
-    pub(crate) dev: bool,
     /// In-flight dev autobuild phase (`GWAE_DEV_WATCH=1`): stamps a dim
     /// status pill (`building…`, `linking…`, `signing…`) onto the HUD frame
     /// so the work reads without touching any pane. `None` when idle.
@@ -82,28 +79,6 @@ pub(crate) enum BuildPill {
     Linking,
     Signing,
     Failed,
-}
-
-/// Stamp [`crate::reload::DEV_BADGE`] onto the bottom frame row of `rect`,
-/// centered inside the frame. Dev-only: stable sessions never call this, so
-/// their frame stays plain box-drawing. No-op when the panel is too narrow
-/// to hold the badge.
-pub(crate) fn stamp_dev_badge(out: &mut [Cell], cols: u16, rect: super::Rect, pal: &Palette) {
-    let badge = crate::reload::DEV_BADGE;
-    let n = badge.chars().count();
-    if n == 0 || rect.w as usize <= n + 2 || rect.h == 0 {
-        return;
-    }
-    let y = rect.y as usize + rect.h as usize - 1;
-    let start = rect.x as usize + (rect.w as usize - n) / 2;
-    for (i, ch) in badge.chars().enumerate() {
-        let idx = y * cols as usize + start + i;
-        let Some(c) = out.get_mut(idx) else { continue };
-        c.ch = ch;
-        c.combining = gwae_term::NO_COMBINING;
-        c.style.fg = pal.accent;
-        c.style.bold = true;
-    }
 }
 
 /// Stamp the dev autobuild pill onto the top frame row of `rect`, centered
@@ -139,8 +114,8 @@ pub(crate) fn stamp_build_pill(
     }
 }
 
-/// Stamp the watch-held reason onto the bottom frame row of `rect`, below
-/// the DEV badge row when both are present. Dim and clipped to the frame.
+/// Stamp the watch-held reason one row above the bottom frame of `rect`. Dim and
+/// clipped to the frame.
 pub(crate) fn stamp_held_note(
     out: &mut [Cell],
     cols: u16,
@@ -579,9 +554,6 @@ pub(crate) fn paint_center_minimap(
             false,
         );
     }
-    if facts.dev {
-        stamp_dev_badge(out, cols, plan.rect, pal);
-    }
     if let Some(pill) = facts.build {
         stamp_build_pill(out, cols, plan.rect, pal, pill);
     }
@@ -596,7 +568,7 @@ pub(crate) fn paint_center_minimap(
 /// Attention (Idle/Failed panes) is deliberately *not* surfaced here: the
 /// ambient chrome already carries it (pane tints, right-edge strip ticks,
 /// minimap glyphs) and `⌥+g` jumps to the pane that wants you on demand.
-pub(crate) fn draw_center_hud(out: &mut [Cell], cols: u16, rows: u16, pal: &Palette, dev: bool) {
+pub(crate) fn draw_center_hud(out: &mut [Cell], cols: u16, rows: u16, pal: &Palette) {
     let focus_color = pal.accent;
     if cols < 30 || rows < 9 {
         return;
@@ -715,9 +687,6 @@ pub(crate) fn draw_center_hud(out: &mut [Cell], cols: u16, rows: u16, pal: &Pale
         h: bh as u16,
     };
     draw_focus_frame(out, cols, rect, focus_color, true);
-    if dev {
-        stamp_dev_badge(out, cols, rect, pal);
-    }
     for (idx, line) in lines.iter().enumerate() {
         let ty = oy + 1 + idx;
         let line_len = line.chars().count();
@@ -785,7 +754,7 @@ mod tests {
         for (what, draw) in [("hud", 0), ("center minimap", 1)] {
             let mut out = vec![Cell::default(); cols as usize * rows as usize];
             if draw == 0 {
-                draw_center_hud(&mut out, cols, rows, &term, false);
+                draw_center_hud(&mut out, cols, rows, &term);
             } else {
                 let mm = crate::config::Minimap {
                     mode: crate::config::MinimapMode::Off,
@@ -1425,7 +1394,7 @@ mod tests {
         let rows: u16 = 24;
         let mut out = vec![Cell::default(); cols as usize * rows as usize];
         let frame_color = CColor::Rgb(0x74, 0xc7, 0xec);
-        draw_center_hud(&mut out, cols, rows, &pal_accent(frame_color), false);
+        draw_center_hud(&mut out, cols, rows, &pal_accent(frame_color));
         let has_frame = out
             .iter()
             .any(|c| c.ch == '╭' || c.ch == '╮' || c.ch == '╰' || c.ch == '╯');
@@ -1456,7 +1425,7 @@ mod tests {
         );
         // A second draw paints the same cheat-sheet.
         let mut out2 = vec![Cell::default(); cols as usize * rows as usize];
-        draw_center_hud(&mut out2, cols, rows, &pal_accent(frame_color), false);
+        draw_center_hud(&mut out2, cols, rows, &pal_accent(frame_color));
         let all2: Vec<String> = (0..rows)
             .map(|y| {
                 (0..cols)
@@ -1499,7 +1468,7 @@ mod tests {
         );
         // Tiny viewport: nothing painted.
         let mut tiny = vec![Cell::default(); 10 * 4];
-        draw_center_hud(&mut tiny, 10, 4, &pal_accent(frame_color), false);
+        draw_center_hud(&mut tiny, 10, 4, &pal_accent(frame_color));
         assert!(
             tiny.iter().all(|c| c.ch == ' '),
             "tiny viewport draws no HUD"
@@ -1606,72 +1575,6 @@ mod tests {
             facts,
         );
         out
-    }
-
-    #[test]
-    fn dev_badge_stamps_the_dashboard_frame_only_in_dev() {
-        // The dev tab reads DEV on the Option HUD chrome; the stable tab next
-        // to it renders a plain frame. Gated on the dev session flag.
-        let (layout, _) = dashboard_layout(4);
-        for dev in [false, true] {
-            let facts = HudFacts {
-                dev,
-                ..HudFacts::default()
-            };
-            let out = paint_dashboard(&layout, &facts, 100, 24);
-            let text = screen_rows(&out, 100).join("\n");
-            assert_eq!(
-                text.contains("DEV"),
-                dev,
-                "DEV reads on the HUD frame iff dev:\n{text}"
-            );
-        }
-    }
-
-    #[test]
-    fn dev_badge_stamps_the_center_help_frame_only_in_dev() {
-        // Same promise for the startup / `⌥+/` help panel.
-        let (cols, rows) = (80u16, 24u16);
-        for dev in [false, true] {
-            let mut out = vec![Cell::default(); cols as usize * rows as usize];
-            draw_center_hud(&mut out, cols, rows, &pal_terminal(), dev);
-            let text: String = out.iter().map(|c| c.ch).collect();
-            assert_eq!(
-                text.contains("DEV"),
-                dev,
-                "DEV reads on the help frame iff dev: {text:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn dev_badge_sits_bottom_center_of_the_help_frame() {
-        // DEV interrupts the bottom frame row at its horizontal center.
-        let (cols, rows) = (80u16, 24u16);
-        let mut out = vec![Cell::default(); cols as usize * rows as usize];
-        draw_center_hud(&mut out, cols, rows, &pal_terminal(), true);
-        let lines = screen_rows(&out, cols);
-        let badge = crate::reload::DEV_BADGE;
-        let badge_w = badge.chars().count();
-        let row = lines
-            .iter()
-            .rev()
-            .find(|l| l.contains("DEV"))
-            .expect("badge must stamp one row");
-        let chars: Vec<char> = row.chars().collect();
-        let frame_start = chars.iter().position(|&c| c == '╰').unwrap();
-        let frame_end = chars.iter().rposition(|&c| c == '╯').unwrap();
-        let frame_w = frame_end - frame_start + 1;
-        let needle: Vec<char> = "DEV".chars().collect();
-        let start_char = chars
-            .windows(needle.len())
-            .position(|w| w == needle.as_slice())
-            .expect("badge text must read in row chars");
-        let expected = frame_start + (frame_w - badge_w) / 2 + 1;
-        assert_eq!(
-            start_char, expected,
-            "badge must be centered on the bottom frame row:\n{row}"
-        );
     }
 
     /// The vertical rules of the skeleton grid, by screen column.
