@@ -370,31 +370,33 @@ fn spawning_into_a_new_strip_keeps_it() {
 }
 
 #[test]
-fn killing_the_last_pane_of_a_strip_shifts_focus_up() {
+fn killing_the_last_pane_of_a_strip_leaves_it_empty_and_focused() {
     let mut layout = Layout::new(1);
     let first = layout.focus.row;
     let _ = layout.apply(Action::FocusDown, view(), follow());
     let _ = layout.apply(Action::NewColumn, view(), follow());
     let strip = layout.focus.row;
     let _ = layout.apply(Action::KillPane, view(), follow());
-    assert_eq!(layout.rows.len(), 1);
+    assert_eq!(layout.rows.len(), 2);
+    assert_eq!(layout.focus.row, strip);
+    assert!(layout.row_is_empty(strip));
+    let _ = layout.apply(Action::FocusUp, view(), follow());
     assert_eq!(layout.focus.row, first);
-    assert!(!layout.rows.iter().any(|r| r.id == strip));
-    assert!(!layout.row_is_empty(layout.focus.row));
+    assert_eq!(layout.rows.len(), 1, "emptied strip reclaimed on leave");
 }
 
 #[test]
-fn killing_the_last_pane_of_the_first_strip_shifts_focus_down() {
+fn killing_the_last_pane_of_the_first_strip_leaves_it_empty_and_focused() {
     let mut layout = Layout::new(1);
     let first = layout.focus.row;
     let _ = layout.apply(Action::FocusDown, view(), follow());
     let _ = layout.apply(Action::NewColumn, view(), follow());
-    let second = layout.focus.row;
     let _ = layout.apply(Action::FocusUp, view(), follow());
     assert_eq!(layout.focus.row, first);
     let _ = layout.apply(Action::KillPane, view(), follow());
-    assert_eq!(layout.focus.row, second);
-    assert_eq!(layout.rows.len(), 1);
+    assert_eq!(layout.focus.row, first);
+    assert!(layout.row_is_empty(first));
+    assert_eq!(layout.rows.len(), 2);
 }
 
 #[test]
@@ -679,3 +681,4 @@ fn cycle_width_scrolls_rightmost_column_into_view() {
         );
     }
 }
+
