@@ -44,7 +44,9 @@ pub enum Command {
         yes: bool,
     },
     Doctor,
-    #[command(about = "Print the effective keybindings, including [keys] overrides from the config")]
+    #[command(
+        about = "Print the effective keybindings, including [keys] overrides from the config"
+    )]
     Keys,
     Spawn {
         #[arg(
@@ -53,10 +55,25 @@ pub enum Command {
         )]
         focus: bool,
         #[arg(
+            long,
+            value_parser = parse_width,
+            help = "Column width: quarter, third, half, two-thirds, three-quarters, full, or a cell count"
+        )]
+        width: Option<gwae_layout::Width>,
+        #[arg(
             trailing_var_arg = true,
             allow_hyphen_values = true,
             help = "The command and its arguments, typed into the new pane's shell. Omit for a plain shell"
         )]
         argv: Vec<String>,
     },
+}
+
+fn parse_width(s: &str) -> Result<gwae_layout::Width, String> {
+    if let Ok(c) = s.parse::<u16>() {
+        return Ok(gwae_layout::Width::Cells(c.max(1)));
+    }
+    gwae_layout::Preset::by_name(s)
+        .map(gwae_layout::Width::Preset)
+        .ok_or_else(|| format!("unknown width {s:?}"))
 }

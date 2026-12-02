@@ -152,7 +152,7 @@ fn run(cli: Cli, cfg: Config) -> Result<(), i32> {
                 code => Err(code),
             }
         }
-        Command::Spawn { argv, focus } => match control::run_spawn(argv, focus) {
+        Command::Spawn { argv, focus, width } => match control::run_spawn(argv, focus, width) {
             0 => Ok(()),
             code => Err(code),
         },
@@ -170,7 +170,7 @@ fn run(cli: Cli, cfg: Config) -> Result<(), i32> {
             println!();
             println!("commands: {}", keymap::Command::names().join(", "));
             println!();
-            println!("[picker_keys] (empty strip dir picker; / types, esc stops typing):");
+            println!("[picker_keys] (empty strip dir picker; space types, esc stops typing):");
             for (spec, cmd) in km.picker_entries() {
                 println!("{:<22} {}", spec.to_string(), cmd.name());
             }

@@ -39,6 +39,8 @@ pub struct SpawnRequest {
     pub env: Vec<(String, String)>,
     #[serde(default)]
     pub focus: bool,
+    #[serde(default)]
+    pub width: Option<gwae_layout::Width>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -381,7 +383,7 @@ fn send(path: &Path, req: &SpawnRequest) -> Result<u64, String> {
 }
 
 #[cfg(unix)]
-pub fn run_spawn(argv: Vec<String>, focus: bool) -> i32 {
+pub fn run_spawn(argv: Vec<String>, focus: bool, width: Option<gwae_layout::Width>) -> i32 {
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
     let target = match choose_target(&env, &discover) {
         Ok(t) => t,
@@ -398,6 +400,7 @@ pub fn run_spawn(argv: Vec<String>, focus: bool) -> i32 {
             .filter(|(k, v)| forwardable(k, v))
             .collect(),
         focus,
+        width,
     };
     match send(&target, &req) {
         Ok(pane) => {
@@ -412,7 +415,7 @@ pub fn run_spawn(argv: Vec<String>, focus: bool) -> i32 {
 }
 
 #[cfg(not(unix))]
-pub fn run_spawn(_argv: Vec<String>, _focus: bool) -> i32 {
+pub fn run_spawn(_argv: Vec<String>, _focus: bool, _width: Option<gwae_layout::Width>) -> i32 {
     eprintln!("gwae spawn: not supported on this platform");
     3
 }
@@ -519,6 +522,7 @@ mod tests {
             cwd: None,
             env: vec![],
             focus: false,
+            width: None,
         };
         assert!(
             sanitize(base.clone()).is_ok(),
@@ -541,6 +545,7 @@ mod tests {
                 ("NUL".into(), "a\0b".into()),
             ],
             focus: true,
+            width: None,
         };
         let got = sanitize(req).unwrap();
         assert_eq!(got.argv[2], "a b'c", "argv passes through byte-for-byte");

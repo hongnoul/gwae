@@ -552,6 +552,15 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                     match focused_pane(&layout).filter(|p| Some(*p) != prev) {
                         Some(pid) => {
                             typeahead.insert(pid, req.spec());
+                            if let Some(w) = req.spawn.width {
+                                if let Some((row, col, _)) = layout.locate_pane(pid) {
+                                    if let Some(c) =
+                                        layout.row_mut(row).and_then(|r| r.columns.get_mut(col))
+                                    {
+                                        c.width = w;
+                                    }
+                                }
+                            }
                             if let Some(p) = prev.filter(|_| !req.spawn.focus) {
                                 let _ = layout.apply(Action::FocusPane(p), v, f);
                             }
