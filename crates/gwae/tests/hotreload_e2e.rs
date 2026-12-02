@@ -115,6 +115,7 @@ impl Session {
         cmd.env("HOME", &dir);
         cmd.arg("run");
         cmd.arg(pane_cmd);
+        cmd.env("GWAE_NO_CONTROL", "1");
         let child = pair.slave.spawn_command(cmd).expect("spawn gwae");
         drop(pair.slave);
 
@@ -510,6 +511,7 @@ fn reload_does_nothing_unless_it_is_enabled() {
     cmd.env("SHELL", "/bin/sh");
     cmd.arg("run");
     cmd.arg("sh -i");
+    cmd.env("GWAE_NO_CONTROL", "1");
     let mut child = pair.slave.spawn_command(cmd).expect("spawn");
     drop(pair.slave);
     let mut writer = pair.master.take_writer().expect("writer");

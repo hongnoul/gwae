@@ -93,6 +93,7 @@ impl Session {
         // OSC 0/2 name to show rather than a fixture we injected ourselves.
         // A file avoids relying on `run` to preserve nested shell quoting.
         cmd.arg("/bin/sh hud-helper.sh");
+        cmd.env("GWAE_NO_CONTROL", "1");
         let child = pair.slave.spawn_command(cmd).expect("spawn gwae");
         drop(pair.slave);
 

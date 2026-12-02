@@ -142,6 +142,7 @@ impl Session {
         cmd.arg("run");
         cmd.arg(format!("tdf -f {}", pdf.display()));
         eprintln!("PDF acceptance command: {:?}", cmd.get_argv());
+        cmd.env("GWAE_NO_CONTROL", "1");
         let child = pair
             .slave
             .spawn_command(cmd)

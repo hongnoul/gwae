@@ -63,6 +63,7 @@ impl Session {
         for a in args {
             cmd.arg(a);
         }
+        cmd.env("GWAE_NO_CONTROL", "1");
         let child = pair.slave.spawn_command(cmd).expect("spawn gwae");
         drop(pair.slave);
 

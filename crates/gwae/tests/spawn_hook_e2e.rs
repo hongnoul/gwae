@@ -18,6 +18,10 @@ struct Gwae {
 
 impl Gwae {
     fn start() -> Gwae {
+        Self::start_with(true)
+    }
+
+    fn start_with(control: bool) -> Gwae {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
             "gwae-spawn-e2e-{}-{}",
@@ -42,6 +46,9 @@ impl Gwae {
         cmd.env("SHELL", "/bin/sh");
         cmd.env("GWAE_NO_HARNESS_STATUS", "1");
         cmd.env("GWAE_NO_NATIVE_MODIFIERS", "1");
+        if !control {
+            cmd.env("GWAE_NO_CONTROL", "1");
+        }
         cmd.arg("run");
         cmd.arg("sh -i");
         let child = pair.slave.spawn_command(cmd).expect("spawn gwae");
@@ -66,11 +73,13 @@ impl Gwae {
             writer,
             dir,
         };
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while Instant::now() < deadline && g.sockets().is_empty() {
-            std::thread::sleep(Duration::from_millis(50));
+        if control {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline && g.sockets().is_empty() {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert_eq!(g.sockets().len(), 1, "gwae never bound its control socket");
         }
-        assert_eq!(g.sockets().len(), 1, "gwae never bound its control socket");
         g
     }
 
@@ -199,6 +208,17 @@ fn spawn_opens_a_shell_pane_running_the_exact_argv() {
         g.screen_has("FOCUS-KEPT-42", Duration::from_secs(5)),
         "an external spawn must not steal focus from the pane being typed in"
     );
+}
+
+#[test]
+fn no_control_binds_no_socket() {
+    let g = Gwae::start_with(false);
+    assert!(
+        g.screen_has("$", Duration::from_secs(10)),
+        "gwae never drew its shell"
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(g.sockets().is_empty(), "GWAE_NO_CONTROL must bind nothing");
 }
 
 #[test]

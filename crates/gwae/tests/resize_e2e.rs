@@ -133,6 +133,7 @@ impl Session {
         cmd.env("GWAE_RESIZE_TEXT", reflow_text.unwrap_or(""));
         cmd.arg("run");
         cmd.arg("/bin/sh resize-helper.sh");
+        cmd.env("GWAE_NO_CONTROL", "1");
         let child = pair
             .slave
             .spawn_command(cmd)

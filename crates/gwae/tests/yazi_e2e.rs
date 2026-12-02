@@ -117,6 +117,7 @@ impl Session {
             cmd.arg(&client_id);
         }
         eprintln!("Yazi acceptance command: {:?}", cmd.get_argv());
+        cmd.env("GWAE_NO_CONTROL", "1");
         let child = pair
             .slave
             .spawn_command(cmd)

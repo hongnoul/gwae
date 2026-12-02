@@ -77,6 +77,7 @@ impl Session {
         cmd.env("GWAE_NO_UPDATE_CHECK", "1");
         cmd.env("GWAE_LOG", "off");
         cmd.env("GWAE_NO_NATIVE_MODIFIERS", "1");
+        cmd.env("GWAE_NO_CONTROL", "1");
         let child = pair.slave.spawn_command(cmd).expect("spawn gwae");
         drop(pair.slave);
 

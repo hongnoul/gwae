@@ -77,6 +77,7 @@ impl Session {
         // Setup must not run, and must never install anything.
         cmd.arg("run");
         cmd.arg("sh");
+        cmd.env("GWAE_NO_CONTROL", "1");
         let child = pair.slave.spawn_command(cmd).expect("spawn gwae");
         drop(pair.slave);
 

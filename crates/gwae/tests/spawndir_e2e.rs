@@ -66,6 +66,7 @@ impl Session {
         }
         cmd.arg("run");
         cmd.arg(pane_cmd);
+        cmd.env("GWAE_NO_CONTROL", "1");
         let child = pair.slave.spawn_command(cmd).expect("spawn gwae");
         drop(pair.slave);
 

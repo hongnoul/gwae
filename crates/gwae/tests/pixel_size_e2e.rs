@@ -355,6 +355,7 @@ impl Session {
         );
         cmd.arg("run");
         cmd.arg("/bin/sh pixel-helper.sh");
+        cmd.env("GWAE_NO_CONTROL", "1");
         let child = pair
             .slave
             .spawn_command(cmd)
