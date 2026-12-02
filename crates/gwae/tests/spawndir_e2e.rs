@@ -42,6 +42,7 @@ impl Session {
         cmd.env("TERM", "xterm-256color");
         cmd.env("HOME", root);
         cmd.env("XDG_DATA_HOME", root.join("data"));
+        cmd.env("XDG_STATE_HOME", root.join("state"));
         cmd.env("SHELL", "/bin/sh");
         cmd.cwd(cwd);
         for a in args {
@@ -312,8 +313,84 @@ fn picking_a_directory_moves_the_next_pane_there() {
 }
 
 #[test]
+fn typing_a_name_and_pressing_enter_lands_in_the_repo_not_a_namesake_folder() {
+    let root = temp_root();
+    std::fs::create_dir_all(root.join("git/.git")).unwrap();
+    std::fs::create_dir_all(root.join("git/hwatu/.git")).unwrap();
+    std::fs::create_dir_all(root.join("git/hwatu/src")).unwrap();
+    std::fs::create_dir_all(root.join("Documents/notes/hwatu")).unwrap();
+    let mut s = Session::start(&root, "", "sleep 60", &root, &[]);
+    let _ = s.drain();
+    s.send(OPT_D);
+    let listed = s.drain_until("~/git/hwatu", Duration::from_secs(8));
+    assert!(
+        listed.contains("~/git/hwatu"),
+        "a repo inside a repo is still an initial suggestion; got:\n{listed}"
+    );
+    let _ = s.drain();
+    s.send(b"hwatu");
+    let _ = s.drain();
+    s.send(ENTER);
+    let drilled = s.drain_until("~/git/hwatu/src", Duration::from_secs(8));
+    assert!(
+        drilled.contains("~/git/hwatu/src"),
+        "the first enter opens the repo, not ~/Documents/notes/hwatu; got:\n{drilled}"
+    );
+    s.send(ENTER);
+    let _ = s.drain();
+    s.send(b"\x1b\r");
+    let _ = s.drain();
+    s.send(format!("pwd > {}\r", root.join("after").display()).as_bytes());
+    let got = probe_result(&root, "after");
+    assert!(
+        got.ends_with("git/hwatu"),
+        "enter should take the repo, not ~/Documents/notes/hwatu; got {got:?}"
+    );
+    let hist = std::fs::read_to_string(root.join("state/gwae/spawn-history.json"))
+        .unwrap_or_default();
+    assert!(
+        hist.contains("git/hwatu") && hist.contains("\"hwatu\""),
+        "the pick and its query are remembered; got {hist:?}"
+    );
+    s.kill();
+}
+
+#[test]
+fn enter_on_no_match_searches_deeper_then_picks() {
+    let root = temp_root();
+    std::fs::create_dir_all(root.join("a/b/c/d/e/f/buried-deep")).unwrap();
+    let mut s = Session::start(&root, "", "sleep 60", &root, &[]);
+    let _ = s.drain();
+    s.send(OPT_D);
+    let _ = s.drain();
+    s.send(b"buried");
+    let none = s.drain_until("deeper", Duration::from_secs(8));
+    assert!(
+        none.contains("search deeper"),
+        "an empty list offers a deeper search; got:\n{none}"
+    );
+    s.send(ENTER);
+    let found = s.drain_until("buried-deep", Duration::from_secs(8));
+    assert!(
+        found.contains("buried-deep"),
+        "enter on no match should search past the normal depth; got:\n{found}"
+    );
+    s.send(ENTER);
+    let _ = s.drain();
+    s.send(b"\x1b\r");
+    let _ = s.drain();
+    s.send(format!("pwd > {}\r", root.join("after").display()).as_bytes());
+    let got = probe_result(&root, "after");
+    assert!(
+        got.ends_with("f/buried-deep"),
+        "the second enter picks the deep match; got {got:?}"
+    );
+    s.kill();
+}
+
+#[test]
 fn the_picker_finds_a_directory_scaffolded_by_an_agent_in_the_same_session() {
-    assert_same_session_scaffold_is_pickable("fresh-scaffold", "~/workspace/fresh-scaffold");
+    assert_same_session_scaffold_is_pickable("fresh-scaffold", "/fresh-scaffold");
 }
 
 #[test]

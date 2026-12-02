@@ -10,6 +10,7 @@ pub(crate) struct DirPicker {
     pub(crate) base: Option<std::path::PathBuf>,
     pub(crate) hist: crate::spawndir::History,
     pub(crate) deepened: Option<String>,
+    asked: Option<String>,
     cache: std::cell::RefCell<Option<(String, usize, Vec<crate::spawndir::Candidate>)>>,
 }
 
@@ -28,6 +29,7 @@ impl DirPicker {
             base,
             hist,
             deepened: None,
+            asked: None,
             cache: std::cell::RefCell::new(None),
         }
     }
@@ -74,6 +76,9 @@ impl DirPicker {
     pub(crate) fn drill(&mut self, c: &crate::spawndir::Candidate) -> bool {
         if self.browsing().as_deref() == Some(c.path.as_path()) || subdirs(&c.path).is_empty() {
             return false;
+        }
+        if self.asked.is_none() {
+            self.asked = Some(self.query.clone());
         }
         self.query = if c.label.ends_with('/') {
             c.label.clone()
@@ -141,7 +146,8 @@ impl DirPicker {
         n
     }
     pub(crate) fn remember(&mut self, path: &std::path::Path) {
-        self.hist.record(path, &self.query);
+        let asked = self.asked.as_deref().unwrap_or(&self.query);
+        self.hist.record(path, asked);
         if let Err(e) = self.hist.save() {
             tracing::warn!("spawn history save error: {e}");
         }
@@ -266,11 +272,9 @@ pub(crate) fn draw_dir_picker(
     );
     if shown.is_empty() {
         let note = if pick.can_deepen() {
-            "no match · ⏎ searches deeper"
-        } else if pick.query.trim().is_empty() {
-            "no match"
+            "⏎ search deeper"
         } else {
-            "no match, even searching deeper"
+            "no match"
         };
         text(
             out,
@@ -481,6 +485,7 @@ mod tests {
         let paths: Vec<_> = pick.shown().into_iter().map(|c| c.path).collect();
         assert_eq!(paths, vec![root.join("a"), root.join("a/x"), root.join("a/y")]);
         assert!(!pick.drill(&pick.current().unwrap()));
+        assert_eq!(pick.asked.as_deref(), Some(""));
         pick.query.push('y');
         let paths: Vec<_> = pick.shown().into_iter().map(|c| c.path).collect();
         assert_eq!(paths, vec![root.join("a/y")]);

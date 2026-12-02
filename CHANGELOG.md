@@ -18,6 +18,14 @@ changelog, updated per PR). The format is based on
   `prewarm_agent = false` to skip the hidden agent.
 
 ### Fixed
+- **Typing a name and pressing Enter in the spawn dir picker lands where
+  you meant.** Matches on the folder name now rank above matches buried in
+  the path, repos rank above notes folders with the same name, and every
+  word of a query counts (`jcode desk` finds `jcode-desktop`). Repos inside
+  a folder that is itself a repo show up again. The picker remembers which
+  directory each query picked and gives it back next time. Enter on an
+  empty list searches deeper before giving up, and relative paths resolve
+  against the current spawn dir.
 - **Holding `⌥+q` stops when released.** Queued repeats of the same chord
   are dropped after each kill, and a held kill never quits gwae through the
   last pane.
