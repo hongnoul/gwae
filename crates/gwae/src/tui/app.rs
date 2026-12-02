@@ -1308,7 +1308,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                         | KeyCode::Char('\u{ac}')
                                         | KeyCode::Char('\u{2026}')
                                         | KeyCode::Char('\u{153}')
-                                        | KeyCode::Char('\u{a9}')
                                         | KeyCode::Char('\u{d3}')
                                         | KeyCode::Char('\u{d4}')
                                         | KeyCode::Char('\u{f8ff}')
@@ -1784,16 +1783,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                             let _ = p.writer.write_all(&bytes);
                                             let _ = p.writer.flush();
                                         }
-                                    }
-                                }
-                                Cmd::SmartJump => {
-                                    // Jump to the next pane that needs attention
-                                    // (failed > waiting > done), if any.
-                                    if let Some(target) = smart_jump_target(&layout) {
-                                        let v = Viewport::new(cols);
-                                        let f = FollowScroll::default();
-                                        let _ = layout.apply(Action::FocusPane(target), v, f);
-                                        dirty = true;
                                     }
                                 }
                                 Cmd::None => {}

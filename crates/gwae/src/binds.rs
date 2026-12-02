@@ -58,8 +58,6 @@ pub enum Group {
 pub enum Effect {
     /// A layout verb.
     Act(Action),
-    /// Smart-jump to the pane that needs the user.
-    SmartJump,
     /// Open the spawn-directory picker.
     DirPick,
     /// Open the harness picker, ignoring the fast paths.
@@ -165,13 +163,6 @@ pub const BINDS: &[Bind] = &[
         group: Group::Navigate,
         desc: "move pane right",
         effect: Effect::Act(Action::MovePaneRight),
-    },
-    Bind {
-        trigger: Trigger::Chord('g'),
-        glyph: Some('\u{a9}'),
-        group: Group::Navigate,
-        desc: "smart jump",
-        effect: Effect::SmartJump,
     },
     Bind {
         trigger: Trigger::ModProse("↑/↓"),
@@ -296,9 +287,9 @@ mod tests {
     fn labels_use_the_platform_modifier() {
         let g = BINDS
             .iter()
-            .find(|b| b.trigger == Trigger::Chord('g'))
+            .find(|b| b.trigger == Trigger::Chord('d'))
             .unwrap();
-        assert_eq!(g.label(), keys::chord("g"));
+        assert_eq!(g.label(), keys::chord("d"));
     }
 
     #[test]

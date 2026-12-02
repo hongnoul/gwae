@@ -2096,7 +2096,7 @@ mod tests {
             .iter()
             .filter(|s| {
                 s.contains('│') && s.contains("focus left")
-                    || s.contains('│') && s.contains("smart jump")
+                    || s.contains('│') && s.contains("scrollback")
             })
             .map(|s| {
                 s.chars()

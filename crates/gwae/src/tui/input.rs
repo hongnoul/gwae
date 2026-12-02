@@ -4,7 +4,7 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventState, KeyModifiers, ModifierKeyCode};
 
-use gwae_layout::{Action, Layout, PaneId, PaneStatus};
+use gwae_layout::{Action, Layout, PaneId};
 
 /// Ctrl+Shift+J/K step in plain panes, matching jcode's default
 /// `keybindings.scroll_lines` (3). Keep independent of wheel tuning, and
@@ -121,9 +121,6 @@ pub(crate) enum Cmd {
     /// a reporting child owns its own wheel instead.
     ScrollBack(i32),
     Input(Vec<u8>),
-    /// Smart-jump: focus the next pane that needs the user (`⌥+g`). Resolved
-    /// against the live layout in the main loop, not here.
-    SmartJump,
     /// Open the spawn-directory picker (`⌥+d`): choose the directory new
     /// panes start in, for this session or written back to the config.
     DirPick,
@@ -312,7 +309,6 @@ pub(crate) fn handle_key(ev: &KeyEvent) -> Option<Cmd> {
             Char('\u{ac}') => return Some(Cmd::Act(Action::FocusRight)),   // ¬ (Option+l)
 
             Char('\u{153}') => return Some(Cmd::Act(Action::KillPane)), // œ (Option+q)
-            Char('\u{a9}') => return Some(Cmd::SmartJump),              // © (Option+g)
             Char('\u{192}') => return Some(Cmd::Act(Action::ToggleFullWidth)), // ƒ (Option+f)
             Char('\u{2202}') => return Some(Cmd::DirPick),              // ∂ (Option+d)
             Char('\u{222b}') => return Some(Cmd::Act(Action::SplitBelow)), // ∫ (Option+b)
@@ -411,7 +407,6 @@ pub(crate) fn handle_key(ev: &KeyEvent) -> Option<Cmd> {
                     Some(Action::KillPane)
                 }
             }
-            'g' => return Some(Cmd::SmartJump),
             'd' => return Some(Cmd::DirPick),
             '/' | '?' => return Some(Cmd::ToggleHud),
             _ => None,
@@ -498,54 +493,6 @@ pub(crate) fn picker_paste_query(text: &str) -> String {
         .to_string()
 }
 
-/// Pick the pane a smart-jump (`⌥+g`) should land on: the next pane, in
-/// layout order starting just past the focused one and wrapping, whose status
-/// needs the user. Priority: Failed beats Idle (attention);
-/// Running panes are never targets (they're fine on their own). Returns None
-/// when every other pane is happily working.
-pub(crate) fn smart_jump_target(layout: &Layout) -> Option<PaneId> {
-    let focused = focused_pane(layout);
-    // Flatten the grid in reading order: strips top-down, columns
-    // left-to-right, stacks top-down.
-    let order: Vec<PaneId> = layout
-        .rows
-        .iter()
-        .flat_map(|r| r.columns.iter())
-        .flat_map(|c| c.panes.iter().copied())
-        .collect();
-    let start = focused
-        .and_then(|f| order.iter().position(|p| *p == f))
-        .map(|i| i + 1)
-        .unwrap_or(0);
-    let rank = |s: PaneStatus| match s {
-        PaneStatus::Failed => Some(0u8),
-        PaneStatus::Idle => Some(1),
-        PaneStatus::Running | PaneStatus::Plain => None,
-    };
-    let mut best: Option<(u8, usize, PaneId)> = None;
-    for (i, pid) in order
-        .iter()
-        .enumerate()
-        .cycle()
-        .skip(start)
-        .take(order.len())
-    {
-        if Some(*pid) == focused {
-            continue;
-        }
-        let Some(st) = layout.panes.get(pid).map(|p| p.status) else {
-            continue;
-        };
-        let Some(r) = rank(st) else { continue };
-        // Distance from the focused pane, wrapping: nearer wins within a rank.
-        let dist = (i + order.len() - start) % order.len();
-        if best.map(|(br, bd, _)| (r, dist) < (br, bd)).unwrap_or(true) {
-            best = Some((r, dist, *pid));
-        }
-    }
-    best.map(|(_, _, pid)| pid)
-}
-
 /// Total number of panes currently present in the layout.
 pub(crate) fn layout_pane_count(layout: &Layout) -> usize {
     layout
@@ -569,7 +516,6 @@ pub(crate) fn focused_pane(layout: &Layout) -> Option<PaneId> {
 mod tests {
     use super::*;
     use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-    use gwae_layout::{Layout, PaneId};
 
     #[test]
     fn handle_key_option_semicolon_spawns_agent() {
@@ -921,7 +867,6 @@ mod tests {
             Cmd::Act(Action::FocusLeft),
             Cmd::Act(Action::SpawnAgent),
             Cmd::ScrollBack(3),
-            Cmd::SmartJump,
             Cmd::Input(vec![b'x']),
             Cmd::None,
         ] {
@@ -1126,32 +1071,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn smart_jump_prefers_failed_then_attention() {
-        let mut layout = Layout::default(); // 4 panes, focus on pane 0
-        let ids: Vec<PaneId> = layout.rows[0]
-            .columns
-            .iter()
-            .flat_map(|c| c.panes.clone())
-            .collect();
-        // All plain: nothing needs the user.
-        assert_eq!(smart_jump_target(&layout), None);
-        // Pane 3 idle, pane 2 idle, pane 1 failed: failed wins outright.
-        layout.panes.get_mut(&ids[3]).unwrap().status = PaneStatus::Idle;
-        assert_eq!(smart_jump_target(&layout), Some(ids[3]));
-        layout.panes.get_mut(&ids[2]).unwrap().status = PaneStatus::Idle;
-        assert_eq!(
-            smart_jump_target(&layout),
-            Some(ids[2]),
-            "nearer attention wins within a rank"
-        );
-        layout.panes.get_mut(&ids[1]).unwrap().status = PaneStatus::Failed;
-        assert_eq!(smart_jump_target(&layout), Some(ids[1]), "failed beats all");
-        // The focused pane is never a target even when it failed.
-        layout.panes.get_mut(&ids[0]).unwrap().status = PaneStatus::Failed;
-        assert_eq!(smart_jump_target(&layout), Some(ids[1]));
-    }
-
     /// The registry in [`crate::binds`] is only a single source of truth if
     /// the dispatcher agrees with it. Feed every machine-checkable entry
     /// through the real `handle_key` (both the Meta path and, where one
@@ -1162,7 +1081,6 @@ mod tests {
         let expect = |e: Effect| -> Option<Cmd> {
             Some(match e {
                 Effect::Act(a) => Cmd::Act(a),
-                Effect::SmartJump => Cmd::SmartJump,
                 Effect::DirPick => Cmd::DirPick,
                 Effect::ForcePick => Cmd::ForcePick,
                 Effect::ToggleHud => Cmd::ToggleHud,
@@ -1364,6 +1282,18 @@ mod tests {
         assert_eq!(picker_paste_query("a\rb\n"), "a");
         assert_eq!(picker_paste_query("~/a\r\n~/b\r\n"), "~/a");
         assert!(picker_paste_query("  \n  ").is_empty());
+    }
+
+    #[test]
+    fn option_g_is_forwarded_to_the_pane() {
+        // Smart jump is gone: ⌥+g belongs to the child on both encodings.
+        let meta = KeyEvent::new(KeyCode::Char('g'), KeyModifiers::ALT);
+        assert_eq!(handle_key(&meta), Some(Cmd::Input(b"\x1bg".to_vec())));
+        let glyph = KeyEvent::new(KeyCode::Char('\u{a9}'), KeyModifiers::NONE);
+        assert_eq!(
+            handle_key(&glyph),
+            Some(Cmd::Input("\u{a9}".as_bytes().to_vec()))
+        );
     }
 
     #[test]
