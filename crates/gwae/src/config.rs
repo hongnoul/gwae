@@ -291,16 +291,11 @@ impl Config {
 
 /// Where and how the minimap/status chrome is shown.
 ///
-/// The bottom reserved status row (`reserved` / `reserved_quasimode`) has been
-/// removed. Status is shown via the centered Alt HUD/minimap and (optionally)
-/// `overlay` / `edge_ticks`. Legacy values `reserved` and
-/// `reserved_quasimode` parse as `off` for compatibility.
+/// Only `off` remains: the centered dashboard on ⌥ hold is the one map. The
+/// retired `overlay` / `edge_ticks` modes are parse errors. Legacy values
+/// `reserved` and `reserved_quasimode` parse as `off` for compatibility.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MinimapMode {
-    /// Classic bottom-right overlay (pre-redesign).
-    Overlay,
-    /// Single-cell ticks on the outer frame (no box).
-    EdgeTicks,
     /// No minimap/status chrome at all. Hold ⌥ to see the centered
     /// dashboard, or `⌥+/` for the cheat-sheet.
     #[default]
@@ -316,24 +311,17 @@ impl<'de> Deserialize<'de> for MinimapMode {
         impl<'de> Visitor<'de> for V {
             type Value = MinimapMode;
             fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str(
-                    "overlay, edge_ticks, off (plus legacy reserved / reserved_quasimode as off)",
-                )
+                f.write_str("off (plus legacy reserved / reserved_quasimode as off)")
             }
             fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
             where
                 E: de::Error,
             {
                 match v.to_ascii_lowercase().as_str() {
-                    "overlay" => Ok(MinimapMode::Overlay),
-                    "edge_ticks" | "edgeticks" => Ok(MinimapMode::EdgeTicks),
                     "off" => Ok(MinimapMode::Off),
                     // legacy bottom-row modes → off
                     "reserved" | "reserved_quasimode" => Ok(MinimapMode::Off),
-                    _ => Err(de::Error::unknown_variant(
-                        v,
-                        &["overlay", "edge_ticks", "off"],
-                    )),
+                    _ => Err(de::Error::unknown_variant(v, &["off"])),
                 }
             }
             fn visit_string<E>(self, v: String) -> Result<Self::Value, E>
@@ -429,16 +417,11 @@ impl Update {
 pub struct Minimap {
     /// Draw the minimap at all (kill-switch, kept for backward compat).
     pub show: bool,
-    /// Presentation mode. `overlay` is the legacy bottom-right overlay;
-    /// `edge_ticks` are single-cell frame ticks; `off` (default) shows only
-    /// the centered Alt HUD/minimap on ⌥ hold. Legacy `reserved` /
-    /// `reserved_quasimode` parse as `off` and the bottom row is reclaimed.
+    /// Presentation mode. Only `off` (default): the centered dashboard on
+    /// ⌥ hold. Legacy `reserved` / `reserved_quasimode` parse as `off`.
     pub mode: MinimapMode,
-    /// Maximum width (in cells) of the minimap. Used for `overlay` and the
-    /// centered minimap shown while holding Option/Alt.
-    pub max_width: u16,
-    /// Maximum number of strips (rows) shown; extra strips are cut off. Used
-    /// for `overlay` and the centered minimap shown while holding Option/Alt.
+    /// Maximum number of strips (rows) the centered dashboard shows; extra
+    /// strips are cut off and counted.
     pub max_rows: u16,
 }
 
@@ -456,7 +439,6 @@ impl Default for Minimap {
         Minimap {
             show: true,
             mode: MinimapMode::default(),
-            max_width: 32,
             max_rows: 6,
         }
     }
@@ -631,6 +613,27 @@ mod tests {
         assert_eq!(parse("image_pane = \"auto\"").image_pane, ImagePane::Auto);
         assert_eq!(parse("image_pane = \"off\"").image_pane, ImagePane::Off);
         assert!(toml::from_str::<Config>("image_pane = \"tiles\"").is_err());
+    }
+
+    #[test]
+    fn retired_minimap_modes_are_parse_errors() {
+        for m in ["overlay", "edge_ticks", "edgeticks"] {
+            let src = format!("[minimap]\nmode = \"{m}\"\n");
+            assert!(
+                toml::from_str::<Config>(&src).is_err(),
+                "{m} must be rejected"
+            );
+        }
+        for m in ["off", "reserved", "reserved_quasimode"] {
+            let cfg = parse(&format!("[minimap]\nmode = \"{m}\"\n"));
+            assert_eq!(cfg.minimap.mode, MinimapMode::Off);
+        }
+    }
+
+    #[test]
+    fn retired_minimap_max_width_is_ignored_not_fatal() {
+        let cfg = parse("[minimap]\nmax_width = 40\nmax_rows = 5\n");
+        assert_eq!(cfg.minimap.max_rows, 5);
     }
 
     #[test]
