@@ -1237,11 +1237,15 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
             }
         }
 
-        let effective = focused_pane(&layout)
-            .and_then(|pid| panes.get(&pid))
-            .map(|p| p.grid.title())
-            .filter(|t| !t.is_empty())
-            .map(|t| t.to_string())
+        let effective = focused_pane_cwd(&layout, &panes, true, hatchery_owner)
+            .map(|p| {
+                let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+                match home.as_deref().and_then(|h| p.strip_prefix(h).ok()) {
+                    Some(rest) if rest.as_os_str().is_empty() => "~".to_string(),
+                    Some(rest) => format!("~/{}", rest.display()),
+                    None => p.display().to_string(),
+                }
+            })
             .unwrap_or_else(|| "gwae".to_string());
         if effective != last_title {
             last_title = effective.clone();
