@@ -181,6 +181,14 @@ pub(crate) fn handle_key_with(km: &crate::keymap::Keymap, ev: &KeyEvent) -> Opti
     Some(Cmd::Input(key_bytes(ev)))
 }
 
+pub(crate) fn picker_paste_query(text: &str) -> String {
+    text.trim()
+        .split(['\r', '\n'])
+        .next()
+        .unwrap_or("")
+        .to_string()
+}
+
 pub(crate) fn layout_pane_count(layout: &Layout) -> usize {
     layout
         .rows

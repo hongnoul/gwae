@@ -24,6 +24,7 @@ mod app;
 pub use app::run_tui;
 
 mod chrome;
+mod pickers;
 mod quit_confirm;
 mod render;
 
@@ -32,6 +33,7 @@ pub(crate) use chrome::BuildPill;
 pub(crate) use chrome::{
     draw_center_hud, hud_pane_at, paint_center_minimap, plan_center_minimap, HudFacts, HudPlan,
 };
+pub(crate) use pickers::{draw_dir_picker, DirPicker};
 pub(crate) use quit_confirm::draw_quit_confirm;
 #[cfg(test)]
 #[cfg(unix)]
@@ -44,7 +46,8 @@ mod input;
 #[cfg(unix)]
 pub(crate) use config_io::perform_reload;
 pub(crate) use input::{
-    apply_native_option, focused_pane, handle_key, is_alt_modifier, layout_pane_count, Cmd,
+    apply_native_option, focused_pane, handle_key, is_alt_modifier, layout_pane_count,
+    picker_paste_query, Cmd,
 };
 
 mod platform;

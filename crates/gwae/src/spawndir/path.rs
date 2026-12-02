@@ -1,5 +1,30 @@
 use std::path::PathBuf;
 
+pub(super) const PROJECT_MARKERS: &[&str] = &[".git", ".hg", ".svn", ".jj", ".gwae", ".projectile"];
+
+pub(super) const SKIP_DIRS: &[&str] = &[
+    "Library",
+    "Applications",
+    "Music",
+    "Pictures",
+    "Movies",
+    "Photos",
+    "System",
+    "Volumes",
+    "node_modules",
+    "target",
+    "vendor",
+    "venv",
+    "__pycache__",
+    "build",
+    "dist",
+    "Trash",
+];
+
+pub(super) const MAX_DEPTH: usize = 4;
+
+pub(super) const MAX_SCAN: usize = 4000;
+
 pub fn expand(raw: &str) -> PathBuf {
     let s = raw.trim();
     let home = crate::config::home_dir()

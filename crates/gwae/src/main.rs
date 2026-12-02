@@ -169,6 +169,11 @@ fn run(cli: Cli, cfg: Config) -> Result<(), i32> {
             }
             println!();
             println!("commands: {}", keymap::Command::names().join(", "));
+            println!();
+            println!("[picker_keys] (empty strip dir picker; / types, esc stops typing):");
+            for (spec, cmd) in km.picker_entries() {
+                println!("{:<22} {}", spec.to_string(), cmd.name());
+            }
             Ok(())
         }
         Command::Doctor => {

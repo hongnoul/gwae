@@ -1,6 +1,7 @@
 use super::pty::{spawn_shell_with_input, Splash};
 use super::render::chrome_rows;
 use super::*;
+use crate::keymap::PickerCommand;
 use std::time::Duration;
 
 const WARM_ID_BASE: PaneId = 1 << 48;
@@ -135,13 +136,13 @@ fn launch_strip(
     spawn_dir: Option<&std::path::Path>,
     line: String,
     width: gwae_layout::Width,
+    cwd: Option<std::path::PathBuf>,
     typeahead: &mut HashMap<PaneId, crate::control::SpawnSpec>,
     explorers: &mut HashMap<PaneId, StripRunner>,
 ) {
     let row = layout.focus.row;
-    let start = cfg
-        .empty_strip
-        .start_dir()
+    let start = cwd
+        .or_else(|| cfg.empty_strip.start_dir())
         .or_else(|| spawn_dir.map(|p| p.to_path_buf()))
         .or_else(|| std::env::current_dir().ok());
     let v = Viewport::new(cols);
@@ -166,6 +167,19 @@ fn launch_strip(
         },
     );
     explorers.insert(pid, ex);
+}
+
+fn new_dir_picker(cfg: &Config, spawn_dir: Option<&std::path::Path>) -> DirPicker {
+    let hist = crate::spawndir::History::load();
+    let all = crate::spawndir::candidates_with(spawn_dir, &cfg.agent_dir, &[], &[], &hist.paths());
+    DirPicker::new(all, spawn_dir.map(|p| p.to_path_buf()), hist)
+}
+
+fn strip_yazi_line(cfg: &Config) -> String {
+    match cfg.empty_strip.run() {
+        crate::config::StripRun::Command(line) => line,
+        crate::config::StripRun::Nothing => "exec yazi".to_string(),
+    }
 }
 
 fn focused_pane_cwd(
@@ -494,6 +508,8 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
     let mut size_check = Instant::now();
     let mut last_activity = Instant::now();
     let mut quit_confirm = false;
+    let mut dir_pick: Option<DirPicker> = None;
+    let mut pick_dismissed_row: Option<gwae_layout::RowId> = None;
     let mut selection: Option<Selection<PaneId>> = None;
     let mut needs_sync = false;
     let mut pending_focused_cwd: Option<std::path::PathBuf> = None;
@@ -880,6 +896,16 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                             quit_confirm = false;
                             continue;
                         }
+                        if let Some(pick) = dir_pick.as_mut() {
+                            let query = picker_paste_query(&text);
+                            if !query.is_empty() {
+                                pick.query.push_str(&query);
+                                pick.searching = true;
+                                pick.sel = 0;
+                            }
+                            dirty = true;
+                            continue;
+                        }
                         if let Some(p) = focused_pane(&layout).and_then(|pid| panes.get_mut(&pid)) {
                             let bracketed = p.grid.wants_bracketed_paste();
                             let bytes = select::paste_bytes(&text, bracketed);
@@ -944,6 +970,85 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                             dirty = true;
                             continue;
                         }
+                        if let Some(pick) = dir_pick.as_mut() {
+                            let bound = matches!(
+                                handle_key(&ke),
+                                Some(cmd) if !matches!(cmd, Cmd::Input(_) | Cmd::None)
+                            );
+                            let plain = !ke
+                                .modifiers
+                                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+                            let pcmd = if pick.searching {
+                                match ke.code {
+                                    KeyCode::Esc => Some(PickerCommand::Search),
+                                    KeyCode::Enter => Some(PickerCommand::Pick),
+                                    KeyCode::Up => Some(PickerCommand::Up),
+                                    KeyCode::Down => Some(PickerCommand::Down),
+                                    _ => None,
+                                }
+                            } else {
+                                crate::keymap::current().picker_lookup(&ke)
+                            };
+                            let typed = pick.searching && pcmd.is_none() && !bound;
+                            if pcmd.is_some() || typed || !bound {
+                                let mut chosen: Option<std::path::PathBuf> = None;
+                                let mut close = false;
+                                match pcmd {
+                                    Some(PickerCommand::Down) => pick.step(1),
+                                    Some(PickerCommand::Up) => pick.step(-1),
+                                    Some(PickerCommand::Search) => {
+                                        pick.searching = !pick.searching;
+                                    }
+                                    Some(PickerCommand::Cancel) => close = true,
+                                    Some(PickerCommand::Pick) => {
+                                        pick.searching = false;
+                                        if let Some(c) = pick.current() {
+                                            chosen = Some(c.path);
+                                            close = true;
+                                        } else if pick.can_deepen() {
+                                            pick.deepen();
+                                        }
+                                    }
+                                    None if typed => match ke.code {
+                                        KeyCode::Backspace => {
+                                            pick.query.pop();
+                                            pick.sel = 0;
+                                        }
+                                        KeyCode::Char(c) if plain => {
+                                            pick.query.push(c);
+                                            pick.sel = 0;
+                                        }
+                                        _ => {}
+                                    },
+                                    None => {}
+                                }
+                                if let Some(path) = &chosen {
+                                    pick.remember(path);
+                                }
+                                if close {
+                                    dir_pick = None;
+                                    pick_dismissed_row = Some(layout.focus.row);
+                                }
+                                if let Some(path) = chosen {
+                                    spawn_dir = Some(path.clone());
+                                    hatchery_owner = focused_pane(&layout);
+                                    launch_strip(
+                                        &mut layout,
+                                        cols,
+                                        &cfg,
+                                        spawn_dir.as_deref(),
+                                        strip_yazi_line(&cfg),
+                                        cfg.empty_strip.width,
+                                        Some(path),
+                                        &mut typeahead,
+                                        &mut explorers,
+                                    );
+                                    needs_sync = true;
+                                }
+                                dirty = true;
+                                continue;
+                            }
+                        }
                         if let Some(cmd) = handle_key(&ke) {
                             let kills = matches!(cmd, Cmd::Act(Action::KillPane));
                             if kills {
@@ -1007,6 +1112,7 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                             spawn_dir.as_deref(),
                                             line,
                                             cfg.default_column_width,
+                                            None,
                                             &mut typeahead,
                                             &mut explorers,
                                         );
@@ -1364,6 +1470,16 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
             dirty = true;
             last_alt_held = effective_alt_held;
         }
+        let strip_empty = layout.focused_row().is_some_and(|r| r.columns.is_empty());
+        if !strip_empty {
+            pick_dismissed_row = None;
+            if dir_pick.take().is_some() {
+                dirty = true;
+            }
+        } else if dir_pick.is_none() && pick_dismissed_row != Some(layout.focus.row) {
+            dir_pick = Some(new_dir_picker(&cfg, spawn_dir.as_deref()));
+            dirty = true;
+        }
         let show_hud = hud_active;
         let show_center_minimap = effective_alt_held && !hud_active && cfg.minimap.show;
         let hud_facts = if show_center_minimap && !show_hud {
@@ -1485,6 +1601,9 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                 if let Some(plan) = &hud_plan {
                     paint_center_minimap(&mut frame, cols, rows, &layout, plan, &pal, &hud_facts);
                 }
+            }
+            if let Some(pick) = &dir_pick {
+                draw_dir_picker(&mut frame, cols, rows, pick, &pal);
             }
             if quit_confirm {
                 draw_quit_confirm(&mut frame, cols, rows, layout_pane_count(&layout), &pal);

@@ -144,6 +144,8 @@ pub struct Config {
     pub keys: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     pub option_glyphs: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub picker_keys: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for Config {
@@ -166,6 +168,7 @@ impl Default for Config {
             update: Update::default(),
             keys: Default::default(),
             option_glyphs: Default::default(),
+            picker_keys: Default::default(),
         }
     }
 }
@@ -200,7 +203,9 @@ impl Config {
     }
 
     pub fn keymap(&self) -> (crate::keymap::Keymap, Vec<String>) {
-        crate::keymap::Keymap::build(&self.keys, &self.option_glyphs)
+        let (km, mut warnings) = crate::keymap::Keymap::build(&self.keys, &self.option_glyphs);
+        let km = km.with_picker_overrides(&self.picker_keys, &mut warnings);
+        (km, warnings)
     }
 
     pub fn install_keymap(&self) {

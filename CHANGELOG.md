@@ -7,6 +7,14 @@ changelog, updated per PR). The format is based on
 ## [Unreleased]
 
 ### Added
+- **Empty strips open the lucky spawn dir picker again.** It only appears in
+  an empty strip (no keybind). `j`/`k` move through the ranked list, `/`
+  starts typing a query and `esc` stops typing (a second `esc` dismisses),
+  and `enter` picks in one shot with no subdir drilling. The pick becomes the
+  spawn dir and the `[empty_strip] command` (yazi by default) opens there in
+  that strip. `⌥j`/`⌥k` keep traversing strips. The list keys live in the
+  keymap as `[picker_keys]` (`down`, `up`, `pick`, `search`, `cancel`) and
+  `gwae keys` prints them.
 - **`gwae spawn` opens a plain shell and can take focus.** With no command
   it opens a shell pane in the caller's directory (no typed line, no veil),
   and `--focus` moves focus to the new pane. Panes get `GWAE_BIN`, the path

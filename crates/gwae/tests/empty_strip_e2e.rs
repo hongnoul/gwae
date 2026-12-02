@@ -142,25 +142,106 @@ fn screen(s: &Session) -> Vec<String> {
         .collect()
 }
 
+fn picker_open(s: &Session) -> bool {
+    screen(s)
+        .iter()
+        .any(|r| r.contains("/ to search") || r.contains('\u{258f}'))
+}
+
 #[test]
-fn without_a_command_or_yazi_an_empty_strip_just_stays_empty() {
+fn an_empty_strip_opens_the_lucky_dir_picker_and_escape_dismisses_it() {
     let mut s = Session::start("");
     std::thread::sleep(Duration::from_millis(800));
     let _ = s.drain();
     s.send(b"\x1bj");
     std::thread::sleep(Duration::from_millis(600));
     let _ = s.drain();
+    assert!(
+        picker_open(&s),
+        "an empty strip shows the spawn dir picker, got {:#?}",
+        screen(&s)
+    );
+    s.send(b"/");
+    std::thread::sleep(Duration::from_millis(300));
+    let _ = s.drain();
+    assert!(
+        screen(&s).iter().any(|r| r.contains("/\u{258f}")),
+        "slash starts typing, got {:#?}",
+        screen(&s)
+    );
+    s.send(b"\x1b");
+    std::thread::sleep(Duration::from_millis(300));
+    let _ = s.drain();
+    assert!(
+        screen(&s).iter().any(|r| r.contains("/ to search")),
+        "esc stops typing but keeps the picker, got {:#?}",
+        screen(&s)
+    );
+    s.send(b"\x1b");
+    std::thread::sleep(Duration::from_millis(400));
+    let _ = s.drain();
     let shown = screen(&s);
     assert!(
-        !shown.iter().any(|r| r.contains('╭')),
-        "nothing runs in the empty strip, got {shown:#?}"
+        !picker_open(&s) && !shown.iter().any(|r| r.contains('\u{256d}')),
+        "a second esc dismisses the picker and leaves the strip empty, got {shown:#?}"
     );
     s.send(b"\x1bk");
     std::thread::sleep(Duration::from_millis(400));
     let _ = s.drain();
     assert!(
-        screen(&s).iter().any(|r| r.contains('╭')),
+        screen(&s).iter().any(|r| r.contains('\u{256d}')),
         "option k leaves the strip"
+    );
+}
+
+#[test]
+fn option_k_traverses_strips_instead_of_moving_the_picker_selection() {
+    let mut s = Session::start("");
+    std::thread::sleep(Duration::from_millis(800));
+    let _ = s.drain();
+    s.send(b"\x1bj");
+    std::thread::sleep(Duration::from_millis(500));
+    let _ = s.drain();
+    s.send(b"jk");
+    std::thread::sleep(Duration::from_millis(300));
+    let _ = s.drain();
+    assert!(picker_open(&s), "plain j and k stay in the picker");
+    s.send(b"\x1bk");
+    std::thread::sleep(Duration::from_millis(500));
+    let _ = s.drain();
+    assert!(
+        !picker_open(&s) && screen(&s).iter().any(|r| r.contains('\u{256d}')),
+        "option k goes back to the first strip, got {:#?}",
+        screen(&s)
+    );
+}
+
+#[test]
+fn enter_in_the_lucky_picker_runs_the_explorer_in_the_picked_dir_in_that_strip() {
+    let mut s =
+        Session::start("[empty_strip]\ncommand = \"sh -c 'echo STRIP_AT_$PWD; sleep 30'\"\n");
+    std::fs::create_dir_all(s.dir.join("aprojects/deeper")).expect("subdir");
+    std::thread::sleep(Duration::from_millis(800));
+    let _ = s.drain();
+    s.send(b"\x1bj");
+    std::thread::sleep(Duration::from_millis(500));
+    let _ = s.drain();
+    s.send(b"/aprojects\r");
+    assert!(
+        wait_for(&mut s, "STRIP_AT_"),
+        "enter runs the explorer right away, got {:#?}",
+        screen(&s)
+    );
+    let shown = screen(&s);
+    assert!(
+        flat(&s).contains("/aprojects") && !flat(&s).contains("/deeper"),
+        "the explorer starts in the picked dir without drilling into subdirs, got {shown:#?}"
+    );
+    assert!(!picker_open(&s), "enter closes the picker, got {shown:#?}");
+    assert!(
+        !shown[0].contains('\u{252c}'),
+        "the explorer lands in the empty strip, not beside the first pane, got {:?}",
+        shown[0]
     );
 }
 

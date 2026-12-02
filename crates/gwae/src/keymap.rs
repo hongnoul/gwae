@@ -428,10 +428,63 @@ pub const MACOS_OPTION_GLYPHS: &[(char, &str)] = &[
     ('¿', "?"),
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickerCommand {
+    Down,
+    Up,
+    Pick,
+    Search,
+    Cancel,
+}
+
+const PICKER_NAMED: &[(&str, PickerCommand)] = &[
+    ("down", PickerCommand::Down),
+    ("up", PickerCommand::Up),
+    ("pick", PickerCommand::Pick),
+    ("search", PickerCommand::Search),
+    ("cancel", PickerCommand::Cancel),
+];
+
+pub const DEFAULT_PICKER_BINDS: &[(&str, &str)] = &[
+    ("j", "down"),
+    ("k", "up"),
+    ("down", "down"),
+    ("up", "up"),
+    ("tab", "down"),
+    ("shift+tab", "up"),
+    ("enter", "pick"),
+    ("/", "search"),
+    ("esc", "cancel"),
+];
+
+impl PickerCommand {
+    pub fn parse(s: &str) -> Result<Option<PickerCommand>, String> {
+        let n = s.trim().to_ascii_lowercase().replace('-', "_");
+        let n = n.strip_prefix("picker_").unwrap_or(&n);
+        if matches!(n, "unbind" | "none") {
+            return Ok(None);
+        }
+        PICKER_NAMED
+            .iter()
+            .find(|(k, _)| *k == n)
+            .map(|(_, c)| Some(*c))
+            .ok_or_else(|| format!("unknown picker command {n:?}"))
+    }
+
+    pub fn name(&self) -> &'static str {
+        PICKER_NAMED
+            .iter()
+            .find(|(_, c)| c == self)
+            .map(|(n, _)| *n)
+            .unwrap_or("?")
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Keymap {
     binds: HashMap<KeySpec, Command>,
     glyphs: HashMap<char, KeySpec>,
+    picker: HashMap<KeySpec, PickerCommand>,
 }
 
 impl Default for Keymap {
@@ -492,7 +545,56 @@ impl Keymap {
                 Err(e) => warnings.push(format!("[option_glyphs] {e}")),
             }
         }
-        (Keymap { binds, glyphs }, warnings)
+        let mut picker = HashMap::new();
+        for (k, c) in DEFAULT_PICKER_BINDS {
+            let spec = KeySpec::parse(k).expect("default picker key parses");
+            let cmd = PickerCommand::parse(c).expect("default picker command parses");
+            picker.extend(cmd.map(|c| (spec, c)));
+        }
+        (
+            Keymap {
+                binds,
+                glyphs,
+                picker,
+            },
+            warnings,
+        )
+    }
+
+    pub fn with_picker_overrides(
+        mut self,
+        overrides: &BTreeMap<String, String>,
+        warnings: &mut Vec<String>,
+    ) -> Keymap {
+        for (k, c) in overrides {
+            let spec = match KeySpec::parse(k) {
+                Ok(s) => s,
+                Err(e) => {
+                    warnings.push(format!("[picker_keys] {e}"));
+                    continue;
+                }
+            };
+            match PickerCommand::parse(c) {
+                Ok(Some(cmd)) => {
+                    self.picker.insert(spec, cmd);
+                }
+                Ok(None) => {
+                    self.picker.remove(&spec);
+                }
+                Err(e) => warnings.push(format!("[picker_keys] {k:?}: {e}")),
+            }
+        }
+        self
+    }
+
+    pub fn picker_lookup(&self, ev: &KeyEvent) -> Option<PickerCommand> {
+        self.picker.get(&KeySpec::from_event(ev)?).copied()
+    }
+
+    pub fn picker_entries(&self) -> Vec<(KeySpec, PickerCommand)> {
+        let mut v: Vec<_> = self.picker.iter().map(|(k, c)| (*k, *c)).collect();
+        v.sort_by_key(|(k, c)| (c.name(), *k));
+        v
     }
 
     pub fn normalize(&self, ev: &KeyEvent) -> Option<KeySpec> {
@@ -563,6 +665,47 @@ pub fn install(km: Keymap) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picker_layer_defaults_to_vim_list_keys_and_takes_overrides() {
+        let km = Keymap::default();
+        let ev = |c: KeyCode, m: KeyModifiers| KeyEvent::new(c, m);
+        assert_eq!(
+            km.picker_lookup(&ev(KeyCode::Char('j'), KeyModifiers::NONE)),
+            Some(PickerCommand::Down)
+        );
+        assert_eq!(
+            km.picker_lookup(&ev(KeyCode::Char('k'), KeyModifiers::NONE)),
+            Some(PickerCommand::Up)
+        );
+        assert_eq!(
+            km.picker_lookup(&ev(KeyCode::Char('/'), KeyModifiers::NONE)),
+            Some(PickerCommand::Search)
+        );
+        assert_eq!(
+            km.picker_lookup(&ev(KeyCode::Esc, KeyModifiers::NONE)),
+            Some(PickerCommand::Cancel)
+        );
+        assert_eq!(
+            km.picker_lookup(&ev(KeyCode::Char('j'), KeyModifiers::ALT)),
+            None,
+            "option j stays strip traversal"
+        );
+        let mut w = Vec::new();
+        let km = km.with_picker_overrides(
+            &map(&[("n", "picker_down"), ("j", "unbind"), ("x", "bogus")]),
+            &mut w,
+        );
+        assert_eq!(
+            km.picker_lookup(&ev(KeyCode::Char('n'), KeyModifiers::NONE)),
+            Some(PickerCommand::Down)
+        );
+        assert_eq!(
+            km.picker_lookup(&ev(KeyCode::Char('j'), KeyModifiers::NONE)),
+            None
+        );
+        assert_eq!(w.len(), 1);
+    }
 
     fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         pairs
