@@ -3,6 +3,7 @@ use super::*;
 use std::time::Duration;
 
 const DESTRUCTIVE_HOLD_WINDOW: Duration = Duration::from_millis(500);
+const AUTO_REPEAT_GAP: Duration = Duration::from_millis(110);
 
 fn expand_cmd_tildes(cmd: &str) -> String {
     let home = crate::config::home_dir();
@@ -324,6 +325,7 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
     let mut bare_alt_held = false;
     let mut chord_alt_until: Option<Instant> = None;
     let mut destructive_held: Option<(KeyCode, KeyModifiers, Instant)> = None;
+    let mut last_destructive_prev: Option<Instant> = None;
     let mut last_alt_held = false;
     let mut hud_active: bool = cfg.startup_hud && !reloading;
     let mut hud_plan: Option<HudPlan> = None;
@@ -830,8 +832,13 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                     || destructive_held.is_some_and(|(code, mods, at)| {
                                         code == ke.code
                                             && mods == ke.modifiers
-                                            && now.duration_since(at) < DESTRUCTIVE_HOLD_WINDOW
+                                            && now.duration_since(at) < AUTO_REPEAT_GAP
                                     });
+                                last_destructive_prev = destructive_held
+                                    .filter(|&(code, mods, _)| {
+                                        code == ke.code && mods == ke.modifiers
+                                    })
+                                    .map(|(_, _, at)| at);
                                 destructive_held = Some((ke.code, ke.modifiers, now));
                                 if held {
                                     continue;
@@ -887,6 +894,11 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                     let v = Viewport::new(cols);
                                     let f = FollowScroll::default();
                                     if a == Action::KillPane && layout_pane_count(&layout) <= 1 {
+                                        if last_destructive_prev.is_some_and(|at| {
+                                            at.elapsed() < DESTRUCTIVE_HOLD_WINDOW + AUTO_REPEAT_GAP
+                                        }) {
+                                            continue;
+                                        }
                                         break 'main;
                                     }
                                     if a == Action::SpawnAgent {

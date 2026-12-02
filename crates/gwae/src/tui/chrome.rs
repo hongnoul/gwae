@@ -268,10 +268,7 @@ pub(crate) fn truncation_note(before: usize, after: usize) -> String {
 }
 
 pub(crate) fn hud_pane_at(plan: &HudPlan, x: u16, y: u16) -> Option<PaneId> {
-    let ry = plan
-        .row_y
-        .iter()
-        .position(|r| y >= *r && y < *r + TILE_H)?;
+    let ry = plan.row_y.iter().position(|r| y >= *r && y < *r + TILE_H)?;
     plan.map
         .cells
         .iter()
@@ -363,7 +360,15 @@ pub(crate) fn paint_center_minimap(
         for dy in 0..TILE_H as usize {
             for dx in 0..tile.w as usize {
                 let x = map_ox + tile.x as usize + dx;
-                put(out, x as u16, (gy + dy) as u16, ' ', fg, bgc, tile.focus_col);
+                put(
+                    out,
+                    x as u16,
+                    (gy + dy) as u16,
+                    ' ',
+                    fg,
+                    bgc,
+                    tile.focus_col,
+                );
             }
         }
     }
@@ -867,16 +872,8 @@ mod tests {
             assert_eq!(plan.hidden_before, before, "focus {focus}");
             assert_eq!(plan.hidden - plan.hidden_before, after, "focus {focus}");
             let ny = plan.note_y.expect("hidden strips get a note");
-            let last_body = plan
-                .row_y
-                .iter()
-                .max()
-                .copied()
-                .unwrap();
-            assert!(
-                ny > last_body,
-                "note below every strip row (focus {focus})"
-            );
+            let last_body = plan.row_y.iter().max().copied().unwrap();
+            assert!(ny > last_body, "note below every strip row (focus {focus})");
             assert_eq!(ny, plan.rect.y + plan.rect.h - 1, "note is the last row");
             let mut out = vec![Cell::default(); 100 * 24];
             paint_center_minimap(
@@ -1005,7 +1002,10 @@ mod tests {
             plan.gutter_w == 0 && plan.gutter.is_empty(),
             "no strip numbers"
         );
-        assert!(plan.map.cells.iter().all(|c| c.w == TILE_W), "every tile is uniform");
+        assert!(
+            plan.map.cells.iter().all(|c| c.w == TILE_W),
+            "every tile is uniform"
+        );
         let out = paint_dashboard(&layout, &HudFacts::default(), 100, 24);
         let r = plan.rect;
         for y in r.y + 1..r.y + r.h - 1 {
@@ -1286,7 +1286,11 @@ mod tests {
         use gwae_layout::{Action, FollowScroll, Viewport};
         let (mut layout, _) = dashboard_layout(2);
         layout
-            .apply(Action::FocusDown, Viewport::new(100), FollowScroll::default())
+            .apply(
+                Action::FocusDown,
+                Viewport::new(100),
+                FollowScroll::default(),
+            )
             .unwrap();
         assert!(layout.row_is_empty(layout.focus.row));
         let out = paint_dashboard(&layout, &HudFacts::default(), 100, 24);

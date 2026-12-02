@@ -1685,7 +1685,11 @@ pub(crate) mod tests {
         assert_eq!(at(live_end, rows / 2).ch, '│', "live right edge");
         for x in (live_end + 1)..cols {
             for y in 0..rows {
-                assert_eq!(at(x, y).ch, ' ', "empty area has no guidelines at ({x},{y})");
+                assert_eq!(
+                    at(x, y).ch,
+                    ' ',
+                    "empty area has no guidelines at ({x},{y})"
+                );
             }
         }
         assert_eq!(at(live_end, 0).style.fg, white, "frame color");
