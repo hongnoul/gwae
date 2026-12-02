@@ -12,61 +12,12 @@ use std::collections::HashMap;
 pub type PaneId = u64;
 pub type RowId = u64;
 
-/// Agent status from the OSC 133 shell-integration protocol. Purely advisory:
-/// it colors the minimap and powers smart-jump, never the layout itself.
-///
-/// `Running` is asserted only on positive evidence (an OSC 133;C marker or
-/// recent output from a known agent pane). Panes we know nothing about —
-/// plain shells, TUIs, fresh spawns — are `Plain`, never presumed running.
-///
-/// There is deliberately no `Done` state: success at a prompt *is* waiting
-/// for input, and the prompt marker (`133;A`) always lands in the same PTY
-/// read as the completion marker, so a green tick could never survive a
-/// single frame. Three states, all reachable: working, wants-you, failed.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum PaneStatus {
-    /// A non-agent PTY pane (plain shell, TUI, fresh spawn): no status
-    /// claimed. Painted neutral, excluded from tallies, never attention,
-    /// never a smart-jump target. A real OSC 133 marker still promotes it
-    /// to a real status.
-    #[default]
-    Plain,
-    /// A command is executing (OSC 133;C) or a known agent pane is actively
-    /// emitting output (activity heuristic for panes without shell integration).
-    Running,
-    /// At the prompt / waiting for input (OSC 133;A, or a clean 133;D;0
-    /// completion) or a known agent pane has gone quiet: the pane wants
-    /// your attention.
-    Idle,
-    /// The last command finished with a non-zero exit (OSC 133;D;n, n != 0).
-    /// Sticky through the following prompt marker: the verdict clears on the
-    /// next command start, not on the prompt redraw an instant later.
-    Failed,
-}
-
-impl PaneStatus {
-    /// Whether this status wants the user: drives `has_attention` and the
-    /// edge-tick `!` marker.
-    pub fn is_attention(self) -> bool {
-        matches!(self, PaneStatus::Idle | PaneStatus::Failed)
-    }
-
-    /// Whether this status is a real claim about the pane (vs the neutral
-    /// `Plain`): drives tally segments and smart-jump candidacy.
-    pub fn is_reportable(self) -> bool {
-        !matches!(self, PaneStatus::Plain)
-    }
-}
-
-/// One PTY-backed pane. The layout only tracks its id and status; the actual
-/// terminal surface lives in the `gwae` binary.
+/// One PTY-backed pane. The layout only tracks its id; the actual terminal
+/// surface lives in the `gwae` binary. Older handovers and session files
+/// carried a `status` per pane; it is ignored on load.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Pane {
     pub id: PaneId,
-    /// Runtime-only: never written to handovers or session files, and
-    /// ignored when present in older ones. Every load starts at `Plain`.
-    #[serde(skip)]
-    pub status: PaneStatus,
 }
 
 /// A vertical stack of panes at a given x-position with a fixed width.
@@ -218,13 +169,7 @@ impl Layout {
     pub fn alloc_pane(&mut self) -> PaneId {
         let id = self.next_pane;
         self.next_pane += 1;
-        self.panes.insert(
-            id,
-            Pane {
-                id,
-                status: PaneStatus::Plain,
-            },
-        );
+        self.panes.insert(id, Pane { id });
         id
     }
 

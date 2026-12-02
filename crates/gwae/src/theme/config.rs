@@ -236,7 +236,6 @@ mod tests {
         assert_eq!(p.label, CColor::Idx(12));
         assert_eq!(p.text, CColor::Default);
         assert_eq!(p.base, Palette::RETRO.base, "rest of retro is kept");
-        assert_eq!(p.running, Palette::RETRO.running);
     }
 
     #[test]
@@ -281,7 +280,6 @@ mod tests {
         let w: W = toml::from_str("[theme]\ndone = \"#00ff00\"\nlabel = 11\n").unwrap();
         let p = w.theme.resolve();
         assert_eq!(p.label, CColor::Idx(11), "live keys still apply");
-        assert_eq!(p.idle, Palette::RETRO.idle);
     }
 
     #[test]

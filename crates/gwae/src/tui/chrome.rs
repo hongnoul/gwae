@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use gwae_layout::{Layout, PaneId, PaneStatus};
+use gwae_layout::{Layout, PaneId};
 use gwae_term::{CColor, Cell};
 
 use crate::theme::Palette;
@@ -504,7 +504,6 @@ pub(crate) fn paint_center_minimap(
     facts: &HudFacts,
 ) {
     let focus_color = pal.accent;
-    let status_bg = |s: PaneStatus| pal.status(s);
     let (ox, oy) = (plan.rect.x as usize, plan.rect.y as usize);
     let (bw, bh) = (plan.rect.w as usize, plan.rect.h as usize);
     let bg = pal.surface;
@@ -578,7 +577,7 @@ pub(crate) fn paint_center_minimap(
         let bgc = if tile.focus_col {
             focus_color
         } else {
-            status_bg(tile.status)
+            pal.overlay
         };
         let (fg, bgc) = tile_colors(bgc, pal);
         let gy = plan.row_y[tile.y as usize] as usize;
@@ -803,7 +802,7 @@ mod tests {
     use super::super::render::tests::{no_map, pal_accent, pal_of};
     use super::*;
     use crate::theme::Palette;
-    use gwae_layout::{Action, FollowScroll, Layout, PaneId, PaneStatus, Viewport};
+    use gwae_layout::{Action, FollowScroll, Layout, PaneId, Viewport};
     use gwae_term::{CColor, Cell};
     use std::collections::HashMap;
 
@@ -819,9 +818,6 @@ mod tests {
             accent: CColor::Idx(6),
             text: CColor::Default,
             label: CColor::Idx(8),
-            running: CColor::Idx(12),
-            idle: CColor::Idx(11),
-            failed: CColor::Idx(9),
         }
     }
 
@@ -874,9 +870,7 @@ mod tests {
         let r2 = layout.new_row();
         let p = layout.alloc_pane();
         layout.add_column(r2, gwae_layout::Width::Cells(20), vec![p]);
-        // Mark one pane failed so we can assert status tint appears.
-        // The strip-2 pane: unfocused, so its tile shows its status fill.
-        layout.panes.get_mut(&p).unwrap().status = PaneStatus::Failed;
+        // The strip-2 pane is unfocused, so its tile wears the overlay fill.
         let mm = crate::config::Minimap {
             mode: crate::config::MinimapMode::Off,
             ..Default::default()
@@ -897,15 +891,15 @@ mod tests {
             .iter()
             .any(|c| c.ch == '╭' || c.ch == '╮' || c.ch == '╰' || c.ch == '╯');
         assert!(!has_frame, "center minimap has no outline");
-        // Tiles are blank colored squares: the failed pane shows as a blank
-        // failed-fill cell, and no status glyph or address is painted.
+        // Tiles are blank colored squares: unfocused tiles wear the overlay
+        // fill, and no glyph or address is painted.
         let pal = Palette::default();
         assert!(
-            out.iter().any(|c| c.ch == ' ' && c.style.bg == pal.failed),
-            "failed tile fill present"
+            out.iter().any(|c| c.ch == ' ' && c.style.bg == pal.overlay),
+            "unfocused tile fill present"
         );
         for c in &out {
-            if [pal.failed, pal.accent, pal.overlay].contains(&c.style.bg) {
+            if [pal.accent, pal.overlay].contains(&c.style.bg) {
                 assert_eq!(c.ch, ' ', "tiles carry no glyph");
             }
         }
@@ -1044,15 +1038,7 @@ mod tests {
 
     #[test]
     fn terminal_dashboard_keeps_addresses_neutral_and_focus_visible() {
-        let (mut layout, ids) = dashboard_layout(4);
-        for (id, status) in ids.iter().zip([
-            PaneStatus::Idle,
-            PaneStatus::Running,
-            PaneStatus::Plain,
-            PaneStatus::Failed,
-        ]) {
-            layout.panes.get_mut(id).unwrap().status = status;
-        }
+        let (layout, _ids) = dashboard_layout(4);
         let plan =
             plan_center_minimap(100, 24, &layout, &crate::config::Minimap::default()).unwrap();
         let mut out = vec![Cell::default(); 100 * 24];
@@ -1095,8 +1081,7 @@ mod tests {
 
     #[test]
     fn dashboard_tiles_carry_no_jump_marker() {
-        let (mut layout, ids) = dashboard_layout(4);
-        layout.panes.get_mut(&ids[2]).unwrap().status = PaneStatus::Idle;
+        let (layout, _ids) = dashboard_layout(4);
         let facts = HudFacts::default();
         let out = paint_dashboard(&layout, &facts, 100, 24);
         let text = screen_rows(&out, 100).join("\n");
@@ -1515,15 +1500,7 @@ mod tests {
     #[test]
     fn center_hud_paints_centered_box_with_cheat_sheet() {
         // HUD flash: centered box with a concise keybind cheat-sheet. Pane
-        // attention is deliberately absent; ambient chrome + `⌥+g` cover it.
-        let mut layout = Layout::default();
-        let ids: Vec<PaneId> = layout.rows[0]
-            .columns
-            .iter()
-            .flat_map(|c| c.panes.clone())
-            .collect();
-        layout.panes.get_mut(&ids[2]).unwrap().status = PaneStatus::Failed;
-        layout.panes.get_mut(&ids[3]).unwrap().status = PaneStatus::Idle;
+        // attention is deliberately absent.
         let cols: u16 = 80;
         let rows: u16 = 24;
         let mut out = vec![Cell::default(); cols as usize * rows as usize];
@@ -1557,10 +1534,7 @@ mod tests {
             all.iter().any(|s| s.contains("click")),
             "HUD cheat-sheet covers mouse, got {all:?}"
         );
-        // With no attention at all the cheat-sheet is unchanged.
-        for pid in &ids {
-            layout.panes.get_mut(pid).unwrap().status = PaneStatus::Running;
-        }
+        // A second draw paints the same cheat-sheet.
         let mut out2 = vec![Cell::default(); cols as usize * rows as usize];
         draw_center_hud(&mut out2, cols, rows, &pal_accent(frame_color), false);
         let all2: Vec<String> = (0..rows)
@@ -1609,36 +1583,6 @@ mod tests {
         assert!(
             tiny.iter().all(|c| c.ch == ' '),
             "tiny viewport draws no HUD"
-        );
-    }
-
-    #[test]
-    fn plain_panes_claim_nothing_in_attention_or_glyphs() {
-        // The core `Plain` contract: fresh panes are neutral everywhere.
-        // No attention, `·` glyph, overlay tint.
-        let layout = Layout::default(); // 4 panes, all Plain
-        assert!(
-            layout.panes.values().all(|p| !p.status.is_attention()),
-            "plain panes want nothing"
-        );
-        let pal = pal_accent(CColor::Idx(36));
-        assert_eq!(pal.status(PaneStatus::Plain), pal.overlay);
-        // One agent pane going Running appears; the plains stay silent.
-        let mut mixed = Layout::default();
-        let ids: Vec<PaneId> = mixed.rows[0]
-            .columns
-            .iter()
-            .flat_map(|c| c.panes.clone())
-            .collect();
-        mixed.panes.get_mut(&ids[0]).unwrap().status = PaneStatus::Running;
-        assert!(
-            !mixed.panes[&ids[0]].status.is_attention(),
-            "running wants nothing"
-        );
-        mixed.panes.get_mut(&ids[1]).unwrap().status = PaneStatus::Idle;
-        assert!(
-            mixed.panes[&ids[1]].status.is_attention(),
-            "an idle agent pane wants you"
         );
     }
 

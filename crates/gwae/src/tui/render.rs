@@ -1009,9 +1009,6 @@ pub(crate) mod tests {
     pub(crate) fn pal_accent(accent: CColor) -> Palette {
         Palette {
             accent,
-            running: CColor::Rgb(0x89, 0xb4, 0xfa),
-            idle: CColor::Rgb(0xfa, 0xb3, 0x87),
-            failed: CColor::Rgb(0xf3, 0x8b, 0xa8),
             ..Palette::default()
         }
     }
@@ -1026,9 +1023,6 @@ pub(crate) mod tests {
             accent,
             overlay,
             label: CColor::Rgb(0x58, 0x5b, 0x70),
-            running: CColor::Rgb(0x89, 0xb4, 0xfa),
-            idle: CColor::Rgb(0xfa, 0xb3, 0x87),
-            failed: CColor::Rgb(0xf3, 0x8b, 0xa8),
             ..Palette::default()
         }
     }

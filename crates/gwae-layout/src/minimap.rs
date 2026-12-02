@@ -1,6 +1,6 @@
 //! gwae-layout/src/minimap.rs
 
-use crate::{Layout, PaneId, PaneStatus};
+use crate::{Layout, PaneId};
 
 /// A single block in the minimap: one (strip, column, pane) tile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -11,8 +11,6 @@ pub struct MinimapCell {
     pub y: u16,
     /// width in cells, proportional to the column's real width share.
     pub w: u16,
-    /// OSC 133 status of this pane (for the health tint).
-    pub status: PaneStatus,
     /// True when this tile's strip is the focused row.
     pub focus_row: bool,
     /// True when this tile is the focused pane (strip + column + pane).
@@ -149,16 +147,10 @@ pub fn build_scaled(layout: &Layout, map_w: u16, viewport_cols: u16, scale: Scal
                 if ww == 0 {
                     continue;
                 }
-                let status = layout
-                    .panes
-                    .get(pid)
-                    .map(|p| p.status)
-                    .unwrap_or(PaneStatus::Plain);
                 cells.push(MinimapCell {
                     x: px,
                     y,
                     w: ww,
-                    status,
                     focus_row,
                     focus_col: focus_col
                         && pi == layout.focus.pane.min(panes.len().saturating_sub(1)),
@@ -194,16 +186,10 @@ pub fn build_square(layout: &Layout, tile_w: u16, gap: u16) -> Minimap {
                 if x > 0 {
                     x += gap;
                 }
-                let status = layout
-                    .panes
-                    .get(pid)
-                    .map(|p| p.status)
-                    .unwrap_or(PaneStatus::Plain);
                 cells.push(MinimapCell {
                     x,
                     y: i as u16,
                     w: tile_w,
-                    status,
                     focus_row,
                     focus_col: focus_row
                         && ci == layout.focus.column
@@ -227,7 +213,7 @@ pub fn build_square(layout: &Layout, tile_w: u16, gap: u16) -> Minimap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{PaneStatus, Width};
+    use crate::Width;
 
     fn single_row(panes_wide: usize) -> Layout {
         Layout::new(panes_wide)
@@ -248,8 +234,6 @@ mod tests {
         assert!(m.cells[0].focus_row);
         // Later columns share the row's focus but not the column focus.
         assert!(!m.cells[1].focus_col);
-        // All tiles carry a status; fresh panes claim nothing.
-        assert!(m.cells.iter().all(|c| c.status == PaneStatus::Plain));
     }
 
     #[test]
@@ -301,27 +285,6 @@ mod tests {
         // Tiles tile contiguously left-to-right with no gaps/overlap.
         assert_eq!(r3_cells[0].x, 0);
         assert_eq!(r3_cells[1].x, 8);
-    }
-
-    #[test]
-    fn status_helpers_separate_attention_from_reporting() {
-        assert!(PaneStatus::Idle.is_attention());
-        assert!(PaneStatus::Failed.is_attention());
-        assert!(!PaneStatus::Plain.is_attention());
-        assert!(!PaneStatus::Running.is_attention());
-        assert!(!PaneStatus::Plain.is_reportable());
-        assert!(PaneStatus::Running.is_reportable());
-        assert!(PaneStatus::Idle.is_reportable());
-        assert!(PaneStatus::Failed.is_reportable());
-    }
-
-    #[test]
-    fn status_is_reportable() {
-        let mut l = Layout::new(1);
-        let first = *l.panes.keys().next().unwrap();
-        l.panes.get_mut(&first).unwrap().status = PaneStatus::Failed;
-        let m = build(&l, 10, 80);
-        assert_eq!(m.cells[0].status, PaneStatus::Failed);
     }
 
     #[test]

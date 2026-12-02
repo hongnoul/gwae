@@ -67,8 +67,9 @@ pub struct PaneRecord {
     /// `agent_cmds` so mid-session respawn semantics survive too.
     #[serde(default)]
     pub agent_cmd: Option<String>,
-    /// The jcode session id this pane was running, captured from the
-    /// daemon's `clients:map` via the pane title match. The restore spawns
+    /// The jcode session id this pane was running. Nothing captures new
+    /// ids any more; only ids carried in from an older session file
+    /// survive re-saves. When present, the restore spawns
     /// `<agent_cmd> --resume <id>`: exact conversation, no "most recent"
     /// guessing, unambiguous with many panes in one directory.
     #[serde(default)]

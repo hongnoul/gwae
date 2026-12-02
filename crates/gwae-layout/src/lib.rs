@@ -16,7 +16,7 @@ pub mod verbs;
 pub mod viewport;
 pub mod width;
 
-pub use model::{Column, Focus, Layout, Pane, PaneId, PaneStatus, Row, RowId};
+pub use model::{Column, Focus, Layout, Pane, PaneId, Row, RowId};
 pub use verbs::Action;
 pub use viewport::{scroll_stops, snap_scroll, FollowScroll, Viewport};
 pub use width::{Preset, Width};
