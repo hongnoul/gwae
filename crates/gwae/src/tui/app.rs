@@ -881,8 +881,10 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                     }
                                     KeyCode::Enter => {
                                         if let Some(c) = pick.current() {
-                                            chosen = Some((c.path, false));
-                                            close = true;
+                                            if !pick.drill(&c) {
+                                                chosen = Some((c.path, false));
+                                                close = true;
+                                            }
                                         } else if pick.can_deepen() {
                                             pick.deepen();
                                         } else {

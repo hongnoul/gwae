@@ -53,7 +53,63 @@ impl DirPicker {
             origin: "typed",
         })
     }
+    fn browse(&self) -> Option<(std::path::PathBuf, String)> {
+        let q = self.query.trim_start();
+        let cut = q.rfind('/')?;
+        let (head, frag) = (&q[..=cut], &q[cut + 1..]);
+        let mut dir = crate::spawndir::expand(head);
+        if dir.is_relative() {
+            if let Some(base) = &self.base {
+                dir = base.join(dir);
+            }
+        }
+        if !dir.is_dir() {
+            return None;
+        }
+        Some((dir.canonicalize().unwrap_or(dir), frag.to_lowercase()))
+    }
+    pub(crate) fn browsing(&self) -> Option<std::path::PathBuf> {
+        self.browse().filter(|(_, f)| f.is_empty()).map(|(d, _)| d)
+    }
+    pub(crate) fn drill(&mut self, c: &crate::spawndir::Candidate) -> bool {
+        if self.browsing().as_deref() == Some(c.path.as_path()) || subdirs(&c.path).is_empty() {
+            return false;
+        }
+        self.query = if c.label.ends_with('/') {
+            c.label.clone()
+        } else {
+            format!("{}/", c.label)
+        };
+        self.sel = 0;
+        true
+    }
     pub(crate) fn shown(&self) -> Vec<crate::spawndir::Candidate> {
+        if let Some((dir, frag)) = self.browse() {
+            let mut out = Vec::new();
+            if frag.is_empty() {
+                out.push(crate::spawndir::Candidate {
+                    label: crate::spawndir::tilde(&dir),
+                    project: crate::spawndir::is_project(&dir),
+                    path: dir.clone(),
+                    origin: "here",
+                });
+            }
+            for d in subdirs(&dir) {
+                let name = d
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_lowercase())
+                    .unwrap_or_default();
+                if frag.is_empty() || name.contains(&frag) {
+                    out.push(crate::spawndir::Candidate {
+                        label: crate::spawndir::tilde(&d),
+                        project: crate::spawndir::is_project(&d),
+                        path: d,
+                        origin: "subdir",
+                    });
+                }
+            }
+            return out;
+        }
         if let Some((q, n, v)) = self.cache.borrow().as_ref() {
             if *q == self.query && *n == self.all.len() {
                 return v.clone();
@@ -99,6 +155,20 @@ impl DirPicker {
         let i = self.sel as i32 + d;
         self.sel = i.clamp(0, n as i32 - 1) as usize;
     }
+}
+
+fn subdirs(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut v: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+                .map(|e| e.path())
+                .filter(|p| p.is_dir())
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()));
+    v
 }
 
 pub(crate) fn draw_dir_picker(
@@ -383,6 +453,38 @@ mod tests {
             );
             assert_eq!(pick.current().unwrap().path, pick.all[0].path);
         }
+    }
+
+    #[test]
+    fn enter_on_a_dir_with_subdirs_drills_in_with_the_dir_on_top() {
+        let root = std::env::temp_dir().join(format!("gwae-drill-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for d in ["a/x", "a/y", "a/.hid", "b"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let root = root.canonicalize().unwrap();
+        let mk = |p: std::path::PathBuf| crate::spawndir::Candidate {
+            label: crate::spawndir::tilde(&p),
+            path: p,
+            origin: "directory",
+            project: false,
+        };
+        let mut pick = DirPicker::new(
+            vec![mk(root.join("a")), mk(root.join("b"))],
+            String::new(),
+            None,
+            crate::spawndir::History::default(),
+        );
+        assert!(!pick.drill(&mk(root.join("b"))));
+        assert!(pick.drill(&mk(root.join("a"))));
+        assert!(pick.query.ends_with("/a/"));
+        let paths: Vec<_> = pick.shown().into_iter().map(|c| c.path).collect();
+        assert_eq!(paths, vec![root.join("a"), root.join("a/x"), root.join("a/y")]);
+        assert!(!pick.drill(&pick.current().unwrap()));
+        pick.query.push('y');
+        let paths: Vec<_> = pick.shown().into_iter().map(|c| c.path).collect();
+        assert_eq!(paths, vec![root.join("a/y")]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
