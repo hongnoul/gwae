@@ -461,10 +461,6 @@ pub(crate) fn truncation_note(before: usize, after: usize) -> String {
     }
 }
 
-pub(crate) fn has_attention(layout: &Layout) -> bool {
-    layout.panes.values().any(|p| p.status.is_attention())
-}
-
 /// Which pane a click at `(x, y)` lands on, given a drawn dashboard. `None`
 /// when the point is not on a tile.
 pub(crate) fn hud_pane_at(plan: &HudPlan, x: u16, y: u16) -> Option<PaneId> {
@@ -1996,23 +1992,6 @@ mod tests {
         let mm = crate::config::Minimap::default();
         assert_eq!(mm.mode, crate::config::MinimapMode::Off);
         assert_eq!(mm.chrome_rows(), 0);
-        // should_paint: Off never paints; Overlay/EdgeTicks paint when enabled.
-        assert!(!mm.should_paint(false, false), "Off hidden");
-        assert!(!crate::config::Minimap {
-            mode: crate::config::MinimapMode::Off,
-            ..mm
-        }
-        .should_paint(true, true));
-        assert!(crate::config::Minimap {
-            mode: crate::config::MinimapMode::Overlay,
-            ..mm
-        }
-        .should_paint(false, false));
-        assert!(crate::config::Minimap {
-            mode: crate::config::MinimapMode::EdgeTicks,
-            ..mm
-        }
-        .should_paint(false, false));
         // Legacy values parse as Off (bottom row removed).
         let legacy: crate::config::Config =
             toml::from_str("[minimap]\nmode=\"reserved_quasimode\"").unwrap();
@@ -2146,7 +2125,10 @@ mod tests {
         // The core `Plain` contract: fresh panes are neutral everywhere.
         // No attention, `·` glyph, overlay tint.
         let layout = Layout::default(); // 4 panes, all Plain
-        assert!(!has_attention(&layout), "plain panes want nothing");
+        assert!(
+            layout.panes.values().all(|p| !p.status.is_attention()),
+            "plain panes want nothing"
+        );
         assert_eq!(status_glyph_for(PaneStatus::Plain), '·');
         let pal = pal_accent(CColor::Idx(36));
         assert_eq!(pal.status(PaneStatus::Plain), pal.overlay);
@@ -2158,10 +2140,15 @@ mod tests {
             .flat_map(|c| c.panes.clone())
             .collect();
         mixed.panes.get_mut(&ids[0]).unwrap().status = PaneStatus::Running;
-        assert!(!has_attention(&mixed), "running wants nothing");
-        assert!(!has_attention(&Layout::default()));
+        assert!(
+            !mixed.panes[&ids[0]].status.is_attention(),
+            "running wants nothing"
+        );
         mixed.panes.get_mut(&ids[1]).unwrap().status = PaneStatus::Idle;
-        assert!(has_attention(&mixed), "one idle agent pane wants you");
+        assert!(
+            mixed.panes[&ids[1]].status.is_attention(),
+            "an idle agent pane wants you"
+        );
     }
 
     #[test]

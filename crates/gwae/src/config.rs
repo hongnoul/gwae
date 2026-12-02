@@ -449,20 +449,6 @@ impl Minimap {
     pub fn chrome_rows(&self) -> u16 {
         0
     }
-
-    /// Whether the chrome strip should actually paint content this frame.
-    /// With the bottom row removed this is true only for overlay-style
-    /// chrome; the centered Alt HUD/minimap is gated elsewhere.
-    #[allow(dead_code)]
-    pub fn should_paint(&self, _alt_held: bool, _has_attention: bool) -> bool {
-        if !self.show {
-            return false;
-        }
-        match self.mode {
-            MinimapMode::Off => false,
-            MinimapMode::Overlay | MinimapMode::EdgeTicks => true,
-        }
-    }
 }
 
 impl Default for Minimap {

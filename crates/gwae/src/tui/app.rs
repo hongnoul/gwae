@@ -625,7 +625,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
     // click can be resolved against the tiles the user is actually looking at.
     // `None` whenever the panel is not up.
     let mut hud_plan: Option<HudPlan> = None;
-    let mut last_has_attention = has_attention(&layout);
     // Pane ids created by the spawn-agent verb; these are (re)spawned running
     // the agent gateway instead of a plain shell. A respawn re-resolves, so
     // installing a harness mid-session is picked up without a restart.
@@ -2278,10 +2277,8 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
         // briefly after a chord on terminals that never send release events.
         let effective_alt_held =
             bare_alt_held || chord_alt_held || (native_modifiers && macos_option_held());
-        let cur_has_attention = has_attention(&layout);
-        if cur_has_attention != last_has_attention || effective_alt_held != last_alt_held {
+        if effective_alt_held != last_alt_held {
             dirty = true;
-            last_has_attention = cur_has_attention;
             last_alt_held = effective_alt_held;
         }
         let show_hud = hud_active;
