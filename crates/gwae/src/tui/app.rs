@@ -917,10 +917,12 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                 pick.remember(path);
                             }
                             let harness_for_save = pick.harness_label.clone();
-                            let spawn_into_strip = pick_auto && chosen.is_some();
+                            let on_empty_strip = layout.row_is_empty(layout.focus.row);
+                            let spawn_into_strip =
+                                (pick_auto || on_empty_strip) && chosen.is_some();
                             if close {
                                 dir_pick = None;
-                                if pick_auto {
+                                if pick_auto || on_empty_strip {
                                     pick_dismissed_row = Some(layout.focus.row);
                                 }
                                 pick_auto = false;

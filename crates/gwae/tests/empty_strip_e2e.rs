@@ -240,3 +240,68 @@ fn option_h_and_l_on_an_empty_strip_keep_the_picker() {
         );
     }
 }
+
+#[test]
+fn kitty_escape_dismisses_the_strip_picker() {
+    let mut s = Session::start("");
+    std::thread::sleep(Duration::from_millis(800));
+    let _ = s.drain();
+    s.send(b"\x1b[106;3u");
+    std::thread::sleep(Duration::from_millis(400));
+    let _ = s.drain();
+    assert!(screen(&s).iter().any(|r| r.contains("\u{258f}")), "picker opens");
+    s.send(b"\x1b[27u");
+    std::thread::sleep(Duration::from_millis(400));
+    let _ = s.drain();
+    let shown = screen(&s);
+    assert!(
+        !shown.iter().any(|r| r.contains("\u{258f}")),
+        "kitty esc dismisses the picker, got {shown:#?}"
+    );
+}
+
+#[test]
+fn escape_dismisses_a_manually_reopened_strip_picker() {
+    let mut s = Session::start("");
+    std::thread::sleep(Duration::from_millis(800));
+    let _ = s.drain();
+    s.send(b"\x1bj");
+    std::thread::sleep(Duration::from_millis(400));
+    let _ = s.drain();
+    s.send(b"\x1b");
+    std::thread::sleep(Duration::from_millis(400));
+    let _ = s.drain();
+    s.send(b"\x1bd");
+    std::thread::sleep(Duration::from_millis(400));
+    let _ = s.drain();
+    assert!(screen(&s).iter().any(|r| r.contains("\u{258f}")), "picker reopened");
+    s.send(b"\x1b");
+    std::thread::sleep(Duration::from_millis(400));
+    let _ = s.drain();
+    let shown = screen(&s);
+    assert!(
+        !shown.iter().any(|r| r.contains("\u{258f}")),
+        "esc dismisses the manually opened picker, got {shown:#?}"
+    );
+}
+
+#[test]
+fn option_k_leaves_the_strip_while_the_picker_is_open() {
+    let mut s = Session::start("");
+    std::thread::sleep(Duration::from_millis(800));
+    let _ = s.drain();
+    for (down, up) in [(&b"\x1bj"[..], &b"\x1bk"[..]), (b"\x1b[106;3u", b"\x1b[107;3u")] {
+        s.send(down);
+        std::thread::sleep(Duration::from_millis(400));
+        let _ = s.drain();
+        assert!(screen(&s).iter().any(|r| r.contains("\u{258f}")), "picker opens");
+        s.send(up);
+        std::thread::sleep(Duration::from_millis(400));
+        let _ = s.drain();
+        let shown = screen(&s);
+        assert!(
+            !shown.iter().any(|r| r.contains("\u{258f}")),
+            "option k leaves the empty strip, got {shown:#?}"
+        );
+    }
+}
