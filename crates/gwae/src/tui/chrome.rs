@@ -383,8 +383,9 @@ pub(crate) fn paint_center_minimap(
         if let Some(gy) = plan.row_y.get(i) {
             let white = CColor::Rgb(255, 255, 255);
             let black = CColor::Rgb(0, 0, 0);
-            put(out, map_ox as u16, *gy, '+', black, white, true);
-            put(out, map_ox as u16 + 1, *gy, ' ', black, white, true);
+            for (dx, ch) in [' ', '+', ' '].into_iter().enumerate() {
+                put(out, map_ox as u16 + dx as u16, *gy, ch, black, white, true);
+            }
         }
     }
     if let Some(ny) = plan.note_y {
