@@ -618,7 +618,9 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
     let mut last_alt_held = false;
     // Startup-only cheat-sheet HUD: shown once at init, dismissed on first key.
     // `startup_hud = false` opts out; `⌥+/` still toggles it later.
-    let mut hud_active: bool = cfg.startup_hud;
+    // A hot reload is not a startup: the user already knows the keys, so the
+    // sheet would only flash over their live session on every rebuild.
+    let mut hud_active: bool = cfg.startup_hud && !reloading;
     // The ⌥-hold dashboard's geometry for the frame currently on screen, so a
     // click can be resolved against the tiles the user is actually looking at.
     // `None` whenever the panel is not up.
