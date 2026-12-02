@@ -104,6 +104,26 @@ pub struct PtyPane {
 pub(crate) struct Splash {
     pub size: GridSize,
     pub cells: Vec<gwae_term::Cell>,
+    pub inked: usize,
+}
+
+const SPLASH_READY_PERCENT: usize = 85;
+
+fn inked(cell: &gwae_term::Cell) -> bool {
+    !matches!(cell.ch, ' ' | '\0')
+}
+
+fn inked_cells(grid: &Vt100Grid) -> usize {
+    let size = grid.size();
+    let mut n = 0;
+    for y in 0..size.rows {
+        for x in 0..size.cols {
+            if inked(&grid.cell(x, y)) {
+                n += 1;
+            }
+        }
+    }
+    n
 }
 
 impl Splash {
@@ -115,7 +135,8 @@ impl Splash {
                 cells.push(grid.cell(x, y));
             }
         }
-        Splash { size, cells }
+        let inked = cells.iter().filter(|c| inked(c)).count();
+        Splash { size, cells, inked }
     }
 
     pub(crate) fn cell(&self, x: u16, y: u16) -> gwae_term::Cell {
@@ -134,13 +155,23 @@ pub struct ImageView {
 
 impl PtyPane {
     pub(crate) fn veiled(&mut self) -> bool {
-        match self.veil_until {
-            Some(t) if std::time::Instant::now() < t && !self.grid.alternate_screen() => true,
-            Some(_) => {
-                self.veil_until = None;
-                false
-            }
-            None => false,
+        let Some(t) = self.veil_until else {
+            return false;
+        };
+        let hold = std::time::Instant::now() < t
+            && (!self.grid.alternate_screen() || !self.agent_screen_ready());
+        if !hold {
+            self.veil_until = None;
+            self.veil_splash = None;
+        }
+        hold
+    }
+
+    fn agent_screen_ready(&self) -> bool {
+        let inked = inked_cells(&self.grid);
+        match self.veil_splash.as_deref() {
+            Some(sp) => inked * 100 >= sp.inked * SPLASH_READY_PERCENT,
+            None => inked > 0,
         }
     }
 

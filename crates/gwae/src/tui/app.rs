@@ -1345,6 +1345,55 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
         if host_kitty_graphics && host_images.refresh_due() {
             dirty = true;
         }
+        macro_rules! run_sync {
+            () => {{
+                needs_sync = false;
+                if let Err(e) = sync_panes(
+                    &mut layout,
+                    &mut panes,
+                    &tx,
+                    (GridSize { cols, rows }, cell_pixels),
+                    &mut typeahead,
+                    spawn_dir.as_deref(),
+                    pending_focused_cwd.as_deref(),
+                    &cfg,
+                ) {
+                    tracing::error!("sync panes: {e}");
+                }
+                pending_focused_cwd = None;
+                for (pid, agent, cwd) in cold_agents.drain(..) {
+                    let Some((s_agent, s_cwd, sp)) = splash.as_ref() else {
+                        continue;
+                    };
+                    if *s_agent != agent || *s_cwd != cwd {
+                        continue;
+                    }
+                    if let Some(p) = panes.get_mut(&pid) {
+                        if p.grid.size() == sp.size && p.veil_until.is_some() {
+                            p.veil_splash = Some(sp.clone());
+                            p.veil_until = Some(Instant::now() + SPLASH_VEIL);
+                        }
+                    }
+                }
+                if let Some(w) = warm.as_mut() {
+                    if !layout.panes.is_empty() && w.agent != agent_line(&cfg.agent) {
+                        kill_pane_tree(&mut w.pane.child);
+                        warm = None;
+                    }
+                }
+                if host_kitty_graphics {
+                    let live: std::collections::HashSet<u64> = panes.keys().copied().collect();
+                    let deletes = host_images.retain_panes(&live);
+                    if !deletes.is_empty() {
+                        let _ = stdout.write_all(&deletes);
+                        let _ = stdout.flush();
+                    }
+                }
+            }};
+        }
+        if needs_sync && !cold_agents.is_empty() && splash.is_some() {
+            run_sync!();
+        }
         if dirty {
             host_images.begin();
             let host_cursor = render_frame_with_images(
@@ -1468,48 +1517,7 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
         }
 
         if needs_sync {
-            needs_sync = false;
-            if let Err(e) = sync_panes(
-                &mut layout,
-                &mut panes,
-                &tx,
-                (GridSize { cols, rows }, cell_pixels),
-                &mut typeahead,
-                spawn_dir.as_deref(),
-                pending_focused_cwd.as_deref(),
-                &cfg,
-            ) {
-                tracing::error!("sync panes: {e}");
-            }
-            pending_focused_cwd = None;
-            for (pid, agent, cwd) in cold_agents.drain(..) {
-                let Some((s_agent, s_cwd, sp)) = splash.as_ref() else {
-                    continue;
-                };
-                if *s_agent != agent || *s_cwd != cwd {
-                    continue;
-                }
-                if let Some(p) = panes.get_mut(&pid) {
-                    if p.grid.size() == sp.size && p.veil_until.is_some() {
-                        p.veil_splash = Some(sp.clone());
-                        p.veil_until = Some(Instant::now() + SPLASH_VEIL);
-                    }
-                }
-            }
-            if let Some(w) = warm.as_mut() {
-                if !layout.panes.is_empty() && w.agent != agent_line(&cfg.agent) {
-                    kill_pane_tree(&mut w.pane.child);
-                    warm = None;
-                }
-            }
-            if host_kitty_graphics {
-                let live: std::collections::HashSet<u64> = panes.keys().copied().collect();
-                let deletes = host_images.retain_panes(&live);
-                if !deletes.is_empty() {
-                    let _ = stdout.write_all(&deletes);
-                    let _ = stdout.flush();
-                }
-            }
+            run_sync!();
         }
     }
 
