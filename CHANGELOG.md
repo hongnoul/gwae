@@ -7,6 +7,14 @@ changelog, updated per PR). The format is based on
 ## [Unreleased]
 
 ### Added
+- **Run any program in an empty strip.** `[empty_strip] command = "..."`
+  runs that program (yazi, nvim, broot, a script) in a column when you land
+  on an empty strip, instead of the built-in spawn dir picker. It gets
+  `GWAE_CWD_FILE` and `GWAE_CHOOSER_FILE`; when it exits, the path it wrote
+  (a file means its directory) becomes the spawn dir and `then` runs there
+  (`agent`, `shell`, `none` or any command, with `GWAE_PICKED` and
+  `GWAE_PICKED_DIR` set). `width` sets the column width while it runs,
+  full by default. See `examples/yazi-strip.toml`.
 - **Agent panes open instantly.** gwae keeps one agent running in a hidden
   pane (in the cwd a new agent would get) and hands it over on `⌥+;`, so
   the agent UI is already drawn when the column appears. The next spare

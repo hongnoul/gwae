@@ -34,6 +34,58 @@ fn default_spawn_in_focused_cwd() -> bool {
     true
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct EmptyStrip {
+    pub command: String,
+    pub width: Width,
+    pub then: String,
+}
+
+impl Default for EmptyStrip {
+    fn default() -> Self {
+        EmptyStrip {
+            command: String::new(),
+            width: Width::Preset(gwae_layout::Preset::Full),
+            then: "agent".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StripRun {
+    Picker,
+    Nothing,
+    Command(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StripThen {
+    Agent,
+    Shell,
+    Nothing,
+    Command(String),
+}
+
+impl EmptyStrip {
+    pub fn run(&self) -> StripRun {
+        match self.command.trim() {
+            "" | "picker" => StripRun::Picker,
+            "none" | "off" => StripRun::Nothing,
+            c => StripRun::Command(format!("exec {c}")),
+        }
+    }
+
+    pub fn then(&self) -> StripThen {
+        match self.then.trim() {
+            "" | "agent" => StripThen::Agent,
+            "shell" => StripThen::Shell,
+            "none" | "off" => StripThen::Nothing,
+            c => StripThen::Command(c.to_string()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct StartupPane {
@@ -55,6 +107,7 @@ pub struct Config {
     pub default_column_width: Width,
     pub agent: String,
     pub agent_dir: String,
+    pub empty_strip: EmptyStrip,
     #[serde(default = "default_spawn_in_focused_cwd")]
     pub spawn_in_focused_cwd: bool,
     #[serde(default = "default_prewarm_agent")]
@@ -80,6 +133,7 @@ impl Default for Config {
             default_column_width: Width::DEFAULT,
             agent: String::new(),
             agent_dir: String::new(),
+            empty_strip: EmptyStrip::default(),
             spawn_in_focused_cwd: default_spawn_in_focused_cwd(),
             prewarm_agent: default_prewarm_agent(),
             startup_panes: 1,
@@ -437,6 +491,23 @@ mod tests {
             let cfg = parse(&format!("[minimap]\nshow_counts = {v}\nmax_rows = 4\n"));
             assert_eq!(cfg.minimap.max_rows, 4);
         }
+    }
+
+    #[test]
+    fn empty_strip_defaults_to_the_picker_and_takes_any_command() {
+        let d = parse("");
+        assert_eq!(d.empty_strip.run(), StripRun::Picker);
+        assert_eq!(d.empty_strip.then(), StripThen::Agent);
+        assert_eq!(d.empty_strip.width, Width::Preset(gwae_layout::Preset::Full));
+        let y = parse("[empty_strip]\ncommand = \"yazi --cwd-file=$GWAE_CWD_FILE\"\nwidth = \"half\"\nthen = \"nvim $GWAE_PICKED\"\n");
+        assert_eq!(
+            y.empty_strip.run(),
+            StripRun::Command("exec yazi --cwd-file=$GWAE_CWD_FILE".into())
+        );
+        assert_eq!(y.empty_strip.width, Width::Preset(gwae_layout::Preset::Half));
+        assert_eq!(y.empty_strip.then(), StripThen::Command("nvim $GWAE_PICKED".into()));
+        assert_eq!(parse("[empty_strip]\ncommand = \"none\"\nthen = \"shell\"\n").empty_strip.run(), StripRun::Nothing);
+        assert_eq!(parse("[empty_strip]\nthen = \"shell\"\n").empty_strip.then(), StripThen::Shell);
     }
 
     #[test]

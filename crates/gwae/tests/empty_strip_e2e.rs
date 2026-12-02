@@ -249,7 +249,10 @@ fn kitty_escape_dismisses_the_strip_picker() {
     s.send(b"\x1b[106;3u");
     std::thread::sleep(Duration::from_millis(400));
     let _ = s.drain();
-    assert!(screen(&s).iter().any(|r| r.contains("\u{258f}")), "picker opens");
+    assert!(
+        screen(&s).iter().any(|r| r.contains("\u{258f}")),
+        "picker opens"
+    );
     s.send(b"\x1b[27u");
     std::thread::sleep(Duration::from_millis(400));
     let _ = s.drain();
@@ -274,7 +277,10 @@ fn escape_dismisses_a_manually_reopened_strip_picker() {
     s.send(b"\x1bd");
     std::thread::sleep(Duration::from_millis(400));
     let _ = s.drain();
-    assert!(screen(&s).iter().any(|r| r.contains("\u{258f}")), "picker reopened");
+    assert!(
+        screen(&s).iter().any(|r| r.contains("\u{258f}")),
+        "picker reopened"
+    );
     s.send(b"\x1b");
     std::thread::sleep(Duration::from_millis(400));
     let _ = s.drain();
@@ -290,11 +296,17 @@ fn option_k_leaves_the_strip_while_the_picker_is_open() {
     let mut s = Session::start("");
     std::thread::sleep(Duration::from_millis(800));
     let _ = s.drain();
-    for (down, up) in [(&b"\x1bj"[..], &b"\x1bk"[..]), (b"\x1b[106;3u", b"\x1b[107;3u")] {
+    for (down, up) in [
+        (&b"\x1bj"[..], &b"\x1bk"[..]),
+        (b"\x1b[106;3u", b"\x1b[107;3u"),
+    ] {
         s.send(down);
         std::thread::sleep(Duration::from_millis(400));
         let _ = s.drain();
-        assert!(screen(&s).iter().any(|r| r.contains("\u{258f}")), "picker opens");
+        assert!(
+            screen(&s).iter().any(|r| r.contains("\u{258f}")),
+            "picker opens"
+        );
         s.send(up);
         std::thread::sleep(Duration::from_millis(400));
         let _ = s.drain();
@@ -304,4 +316,74 @@ fn option_k_leaves_the_strip_while_the_picker_is_open() {
             "option k leaves the empty strip, got {shown:#?}"
         );
     }
+}
+
+fn flat(s: &Session) -> String {
+    screen(s)
+        .iter()
+        .flat_map(|r| r.split('│').map(str::trim_end).collect::<Vec<_>>())
+        .collect()
+}
+
+fn wait_for(s: &mut Session, needle: &str) -> bool {
+    for _ in 0..30 {
+        std::thread::sleep(Duration::from_millis(200));
+        let _ = s.drain();
+        if flat(s).contains(needle) {
+            return true;
+        }
+    }
+    false
+}
+
+#[test]
+fn an_empty_strip_runs_the_configured_command_and_spawns_the_agent_where_it_quits() {
+    let mut s = Session::start(
+        "agent = \"echo AGENT_AT_$PWD\"\n[empty_strip]\ncommand = \"sh -c 'sleep 1; mkdir -p picked; cd picked; pwd > $GWAE_CWD_FILE'\"\n",
+    );
+    std::thread::sleep(Duration::from_millis(800));
+    let _ = s.drain();
+    s.send(b"\x1bj");
+    std::thread::sleep(Duration::from_millis(500));
+    let _ = s.drain();
+    assert!(
+        !screen(&s).iter().any(|r| r.contains("\u{258f}")),
+        "the configured command replaces the built-in picker"
+    );
+    assert!(
+        wait_for(&mut s, "/picked"),
+        "agent spawned in the chosen dir, got {:#?}",
+        screen(&s)
+    );
+    assert!(flat(&s).contains("AGENT_AT_"));
+}
+
+#[test]
+fn a_chosen_file_runs_then_in_its_directory() {
+    let mut s = Session::start(
+        "[empty_strip]\ncommand = \"sh -c 'mkdir -p deep; touch deep/notes.txt; echo $PWD/deep/notes.txt > $GWAE_CHOOSER_FILE'\"\nthen = \"echo THEN_IN_$PWD:$GWAE_PICKED\"\n",
+    );
+    std::thread::sleep(Duration::from_millis(800));
+    let _ = s.drain();
+    s.send(b"\x1bj");
+    assert!(
+        wait_for(&mut s, "notes.txt"),
+        "then runs in the file's dir with GWAE_PICKED, got {:#?}",
+        screen(&s)
+    );
+    let joined = flat(&s);
+    assert!(joined.contains("/deep:/"), "cwd is the file's parent: {joined}");
+}
+
+#[test]
+fn quitting_the_command_without_a_choice_closes_it_without_the_picker() {
+    let mut s = Session::start("[empty_strip]\ncommand = \"sh -c 'echo STRIP_CMD; sleep 1'\"\n");
+    std::thread::sleep(Duration::from_millis(800));
+    let _ = s.drain();
+    s.send(b"\x1bj");
+    std::thread::sleep(Duration::from_millis(2500));
+    let _ = s.drain();
+    let shown = screen(&s);
+    assert!(!shown.iter().any(|r| r.contains("\u{258f}")), "no picker, got {shown:#?}");
+    assert!(!flat(&s).contains("STRIP_CMD"), "the command pane is gone, got {shown:#?}");
 }
