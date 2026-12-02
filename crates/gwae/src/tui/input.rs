@@ -65,10 +65,7 @@ impl Cmd {
     pub(crate) fn is_repeatable(&self) -> bool {
         !matches!(
             self,
-            Cmd::Act(Action::KillPane)
-                | Cmd::Act(Action::ClosePane(_))
-                | Cmd::Quit
-                | Cmd::ToggleHud
+            Cmd::Act(Action::ClosePane(_)) | Cmd::Quit | Cmd::ToggleHud
         )
     }
 }
@@ -542,15 +539,11 @@ mod tests {
 
     #[test]
     fn destructive_verbs_never_fire_on_auto_repeat() {
-        for cmd in [
-            Cmd::Act(Action::KillPane),
-            Cmd::Act(Action::ClosePane(1)),
-            Cmd::Quit,
-            Cmd::ToggleHud,
-        ] {
+        for cmd in [Cmd::Act(Action::ClosePane(1)), Cmd::Quit, Cmd::ToggleHud] {
             assert!(!cmd.is_repeatable(), "{cmd:?} must not repeat");
         }
         for cmd in [
+            Cmd::Act(Action::KillPane),
             Cmd::Act(Action::FocusLeft),
             Cmd::Act(Action::SpawnAgent),
             Cmd::ScrollBack(3),

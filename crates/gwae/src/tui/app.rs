@@ -826,7 +826,29 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                             continue;
                         }
                         if let Some(cmd) = handle_key(&ke) {
-                            if !cmd.is_repeatable() {
+                            let kills = matches!(cmd, Cmd::Act(Action::KillPane));
+                            if kills {
+                                let now = Instant::now();
+                                last_destructive_prev = destructive_held
+                                    .filter(|&(code, mods, _)| {
+                                        code == ke.code && mods == ke.modifiers
+                                    })
+                                    .map(|(_, _, at)| at);
+                                destructive_held = Some((ke.code, ke.modifiers, now));
+                                while let Some(Event::Key(next)) = pending_input.front() {
+                                    let next = apply_native_option(
+                                        next,
+                                        native_modifiers && macos_option_held(),
+                                    );
+                                    let same = next.code == ke.code
+                                        && next.modifiers == ke.modifiers
+                                        && next.kind != KeyEventKind::Release;
+                                    if !same {
+                                        break;
+                                    }
+                                    pending_input.pop_front();
+                                }
+                            } else if !cmd.is_repeatable() {
                                 let now = Instant::now();
                                 let held = ke.kind == KeyEventKind::Repeat
                                     || destructive_held.is_some_and(|(code, mods, at)| {
