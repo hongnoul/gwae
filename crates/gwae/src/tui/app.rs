@@ -76,16 +76,14 @@ fn snapshot_session(
 }
 
 struct StripRunner {
-    row: gwae_layout::RowId,
     cwd_file: std::path::PathBuf,
     chooser_file: std::path::PathBuf,
 }
 
 impl StripRunner {
-    fn new(pid: PaneId, row: gwae_layout::RowId) -> Self {
+    fn new(pid: PaneId) -> Self {
         let base = std::env::temp_dir().join(format!("gwae-strip-{}-{pid}", std::process::id()));
         let r = StripRunner {
-            row,
             cwd_file: base.with_extension("cwd"),
             chooser_file: base.with_extension("chosen"),
         };
@@ -158,7 +156,7 @@ fn launch_strip(
         c.width = width;
     }
     let _ = layout.apply(Action::FocusPane(pid), v, FollowScroll::default());
-    let ex = StripRunner::new(pid, row);
+    let ex = StripRunner::new(pid);
     typeahead.insert(
         pid,
         crate::control::SpawnSpec {
@@ -494,7 +492,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
     let mut exe_wait_start: Option<Instant> = None;
     let mut size_check = Instant::now();
     let mut last_activity = Instant::now();
-    let mut pick_dismissed_row: Option<gwae_layout::RowId> = None;
     let mut quit_confirm = false;
     let mut selection: Option<Selection<PaneId>> = None;
     let mut needs_sync = false;
@@ -579,7 +576,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                         p.alive = false;
                     }
                     if let Some(ex) = explorers.remove(&pid) {
-                        pick_dismissed_row = Some(ex.row);
                         let picked = ex.picked();
                         let dir = picked.as_deref().and_then(StripRunner::dir_of);
                         if let Some(d) = &dir {
@@ -1383,28 +1379,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
         if effective_alt_held != last_alt_held {
             dirty = true;
             last_alt_held = effective_alt_held;
-        }
-        let strip_empty = layout.focused_row().is_some_and(|r| r.columns.is_empty());
-        if !strip_empty {
-            pick_dismissed_row = None;
-        }
-        if strip_empty && pick_dismissed_row != Some(layout.focus.row) {
-            if let crate::config::StripRun::Command(line) = cfg.empty_strip.run() {
-                launch_strip(
-                    &mut layout,
-                    cols,
-                    &cfg,
-                    spawn_dir.as_deref(),
-                    line,
-                    cfg.empty_strip.width,
-                    &mut typeahead,
-                    &mut explorers,
-                );
-                needs_sync = true;
-            } else {
-                pick_dismissed_row = Some(layout.focus.row);
-            }
-            dirty = true;
         }
         let show_hud = hud_active;
         let show_center_minimap = effective_alt_held && !hud_active && cfg.minimap.show;

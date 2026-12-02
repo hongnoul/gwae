@@ -211,7 +211,7 @@ fn wait_for(s: &mut Session, needle: &str) -> bool {
 }
 
 #[test]
-fn an_empty_strip_runs_the_configured_command_and_spawns_the_agent_where_it_quits() {
+fn option_d_in_an_empty_strip_runs_the_command_and_spawns_the_agent_where_it_quits() {
     let mut s = Session::start(
         "agent = \"echo AGENT_AT_$PWD\"\n[empty_strip]\ncommand = \"sh -c 'sleep 1; mkdir -p picked; cd picked; pwd > $GWAE_CWD_FILE'\"\n",
     );
@@ -221,9 +221,10 @@ fn an_empty_strip_runs_the_configured_command_and_spawns_the_agent_where_it_quit
     std::thread::sleep(Duration::from_millis(500));
     let _ = s.drain();
     assert!(
-        !screen(&s).iter().any(|r| r.contains("\u{258f}")),
-        "the configured command replaces the built-in picker"
+        !flat(&s).contains("/picked"),
+        "an empty strip no longer runs the command on its own"
     );
+    s.send(b"\x1bd");
     assert!(
         wait_for(&mut s, "/picked"),
         "agent spawned in the chosen dir, got {:#?}",
@@ -239,7 +240,7 @@ fn a_chosen_file_runs_then_in_its_directory() {
     );
     std::thread::sleep(Duration::from_millis(800));
     let _ = s.drain();
-    s.send(b"\x1bj");
+    s.send(b"\x1bd");
     assert!(
         wait_for(&mut s, "notes.txt"),
         "then runs in the file's dir with GWAE_PICKED, got {:#?}",
@@ -249,40 +250,5 @@ fn a_chosen_file_runs_then_in_its_directory() {
     assert!(
         joined.contains("/deep:/"),
         "cwd is the file's parent: {joined}"
-    );
-}
-
-#[test]
-fn quitting_the_command_without_a_choice_deletes_the_strip_and_lands_on_the_one_above() {
-    let mut s = Session::start_with_helper(
-        "[empty_strip]\ncommand = \"sh -c 'echo STRIP_CMD; sleep 1'\"\n",
-        "#!/bin/sh\necho UPPER_STRIP\nexec sleep 60\n",
-        140,
-        false,
-    );
-    std::thread::sleep(Duration::from_millis(800));
-    let _ = s.drain();
-    s.send(b"\x1bj");
-    std::thread::sleep(Duration::from_millis(2500));
-    let _ = s.drain();
-    let shown = screen(&s);
-    assert!(
-        !shown.iter().any(|r| r.contains("\u{258f}")),
-        "no picker, got {shown:#?}"
-    );
-    assert!(
-        !flat(&s).contains("STRIP_CMD"),
-        "the command pane is gone, got {shown:#?}"
-    );
-    assert!(
-        flat(&s).contains("UPPER_STRIP"),
-        "focus resolves to the strip above, got {shown:#?}"
-    );
-    std::thread::sleep(Duration::from_millis(1500));
-    let _ = s.drain();
-    assert!(
-        !flat(&s).contains("STRIP_CMD"),
-        "the command does not reopen, got {:#?}",
-        screen(&s)
     );
 }
