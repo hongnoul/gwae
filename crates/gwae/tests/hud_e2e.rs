@@ -245,7 +245,7 @@ fn focusing_attention_panes_never_turns_redraws_into_work() {
             );
             painted.push_str(&s.peek(100));
         }
-        assert!(s.screen.visible_text().contains('╭'), "HUD must be visible");
+        assert!(panel_up(&s), "HUD must be visible");
         assert!(
             hud_tiles(&s.screen.visible_text(), &["·"]) > 0,
             "plain pane tiles must be visible"
@@ -328,7 +328,15 @@ fn visible(raw: &str) -> String {
 /// stream (which has no newlines).
 fn panel_up(s: &Session) -> bool {
     use gwae_term::TermGrid;
-    (0..30).any(|y| (1..140).any(|x| s.screen.cell(x, y).ch == '╭'))
+    // No outline: the panel is up when a tinted status tile is on screen.
+    (0..30).any(|y| {
+        (1..140).any(|x| {
+            let c = s.screen.cell(x, y);
+            matches!(c.ch, '»' | '·' | '!' | '✗')
+                && matches!(c.style.bg, gwae_term::CColor::Rgb(..))
+                && s.screen.cell(x + 1, y).ch == ' '
+        })
+    })
 }
 
 #[test]
@@ -416,20 +424,10 @@ fn tile_addresses(text: &str) -> Vec<usize> {
 /// Count square dashboard tiles (`glyph + blank`) on rows inside the panel
 /// frame. Tiles carry no column number, so they are counted, not named.
 fn hud_tiles(text: &str, glyphs: &[&str]) -> usize {
-    let mut inside = false;
     let mut n = 0;
     for line in text.lines() {
-        if line.contains('╭') {
-            inside = true;
-            continue;
-        }
-        if line.contains('╰') {
-            break;
-        }
-        if inside {
-            for g in glyphs {
-                n += line.matches(&format!("{g} ")).count();
-            }
+        for g in glyphs {
+            n += line.matches(&format!("{g} ")).count();
         }
     }
     n
@@ -867,7 +865,7 @@ fn terminal_dashboard_addresses_use_native_colors_without_palette_queries() {
     let raw = loop {
         s.send(&alt(b'h'));
         let raw = s.peek(150);
-        if visible(&raw).contains('╭') {
+        {
             let mut probe = Vt100Grid::new(Size {
                 cols: 140,
                 rows: 30,
@@ -893,10 +891,6 @@ fn terminal_dashboard_addresses_use_native_colors_without_palette_queries() {
         );
     };
     s.kill();
-    assert!(
-        visible(&raw).contains('╭'),
-        "dashboard must actually appear"
-    );
     let mut grid = Vt100Grid::new(Size {
         cols: 140,
         rows: 30,

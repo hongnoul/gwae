@@ -564,7 +564,7 @@ pub(crate) fn paint_center_minimap(
             }
         }
     }
-    draw_focus_frame(out, cols, plan.rect, focus_color, true);
+    // No outline: the filled surface alone sets the panel apart.
     let inner_ox = plan.inner_ox;
     let put = |out: &mut [Cell], x: u16, y: u16, ch: char, fg: CColor, bg: CColor, bold: bool| {
         if x >= cols || y >= rows {
@@ -1474,7 +1474,7 @@ mod tests {
         let has_frame = out
             .iter()
             .any(|c| c.ch == '╭' || c.ch == '╮' || c.ch == '╰' || c.ch == '╯');
-        assert!(has_frame, "center minimap frame painted");
+        assert!(!has_frame, "center minimap has no outline");
         // At least one digit + status glyph from the minimap tiles should be visible.
         let all: String = out.iter().map(|c| c.ch).collect();
         assert!(
@@ -1499,9 +1499,7 @@ mod tests {
             &pal_accent(CColor::Idx(36)),
             &HudFacts::default(),
         );
-        let frame2 = out2
-            .iter()
-            .any(|c| c.ch == '╭' || c.ch == '╮' || c.ch == '╰' || c.ch == '╯');
+        let frame2 = out2.iter().any(|c| c.ch == '·');
         assert!(frame2, "one pane still paints its dashboard");
         let all2: String = out2.iter().map(|c| c.ch).collect();
         assert!(all2.contains('1'), "lone tile carries its address");
@@ -1530,7 +1528,7 @@ mod tests {
                 &HudFacts::default(),
             );
             let text: String = out.iter().map(|c| c.ch).collect();
-            assert!(text.contains('\u{256d}'), "map remains visible");
+            assert!(text.contains('·'), "map remains visible");
             for token in ["1-9", "attention", "hjkl", "keys", "⌥+/"] {
                 assert!(
                     !text.contains(token),
