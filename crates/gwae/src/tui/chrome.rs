@@ -535,7 +535,6 @@ pub(crate) fn paint_center_minimap(
     let focus_color = pal.accent;
     let status_bg = |s: PaneStatus| pal.status(s);
     let status_fg = |s: PaneStatus| pal.status(s);
-    let status_glyph = status_glyph_for;
     let tally: Vec<(String, CColor)> = status_tally(layout)
         .into_iter()
         .map(|(t, s)| {
@@ -619,21 +618,14 @@ pub(crate) fn paint_center_minimap(
         } else {
             status_bg(tile.status)
         };
-        let neutral = !matches!(bgc, CColor::Rgb(..));
         let (fg, bgc) = tile_colors(bgc, pal);
         let gy = plan.row_y[tile.y as usize] as usize;
-        // A square with no identifier: color carries status and focus, the
-        // leading status glyph keeps it legible without color.
-        let glyph = status_glyph(tile.status);
+        // A blank colored square: no glyph, color alone carries status and
+        // focus. With indexed/native palettes tile_colors maps the bg to the
+        // terminal Default, so tiles are invisible there (accepted).
         for dx in 0..tile.w as usize {
             let x = map_ox + tile.x as usize + dx;
-            let ch = if dx == 0 { glyph } else { ' ' };
-            let ink = if neutral && ch == glyph {
-                status_fg(tile.status)
-            } else {
-                fg
-            };
-            put(out, x as u16, gy as u16, ch, ink, bgc, tile.focus_col);
+            put(out, x as u16, gy as u16, ' ', fg, bgc, tile.focus_col);
         }
     }
     // Viewport ruler: which columns of each strip are actually on screen.
@@ -1453,8 +1445,8 @@ mod tests {
         let p = layout.alloc_pane();
         layout.add_column(r2, gwae_layout::Width::Cells(20), vec![p]);
         // Mark one pane failed so we can assert status tint appears.
-        let pid = *layout.panes.keys().next().unwrap();
-        layout.panes.get_mut(&pid).unwrap().status = PaneStatus::Failed;
+        // The strip-2 pane: unfocused, so its tile shows its status fill.
+        layout.panes.get_mut(&p).unwrap().status = PaneStatus::Failed;
         let mm = crate::config::Minimap {
             mode: crate::config::MinimapMode::Off,
             ..Default::default()
@@ -1468,41 +1460,36 @@ mod tests {
             rows,
             &layout,
             &mm,
-            &pal_accent(CColor::Idx(36)),
+            &Palette::default(),
             &HudFacts::default(),
         );
         let has_frame = out
             .iter()
             .any(|c| c.ch == '╭' || c.ch == '╮' || c.ch == '╰' || c.ch == '╯');
         assert!(!has_frame, "center minimap has no outline");
-        // At least one digit + status glyph from the minimap tiles should be visible.
-        let all: String = out.iter().map(|c| c.ch).collect();
+        // Tiles are blank colored squares: the failed pane shows as a blank
+        // failed-fill cell, and no status glyph or address is painted.
+        let pal = Palette::default();
         assert!(
-            all.contains('1') || all.contains('2'),
-            "digit tile present, got {all:?}"
+            out.iter().any(|c| c.ch == ' ' && c.style.bg == pal.failed),
+            "failed tile fill present"
         );
-        assert!(
-            all.contains('✗') || all.contains('»'),
-            "status glyph present, got {all:?}"
-        );
-        // A lone pane still gets a one-tile dashboard with its tally, so
-        // the hold always answers where focus is instead of going silent.
+        for c in &out {
+            if [pal.failed, pal.accent, pal.overlay].contains(&c.style.bg) {
+                assert_eq!(c.ch, ' ', "tiles carry no glyph");
+            }
+        }
+        // A lone pane still gets a one-tile dashboard, so the hold always
+        // answers where focus is instead of going silent. RGB palette: an
+        // indexed accent would map the focused fill to the terminal default.
         let single = Layout::new(1);
         let (sc, sr) = (80u16, 24u16);
         let mut out2 = vec![Cell::default(); sc as usize * sr as usize];
-        draw_center_minimap(
-            &mut out2,
-            sc,
-            sr,
-            &single,
-            &mm,
-            &pal_accent(CColor::Idx(36)),
-            &HudFacts::default(),
-        );
-        let frame2 = out2.iter().any(|c| c.ch == '·');
-        assert!(frame2, "one pane still paints its dashboard");
-        let all2: String = out2.iter().map(|c| c.ch).collect();
-        assert!(all2.contains('1'), "lone tile carries its address");
+        let rgb = Palette::default();
+        draw_center_minimap(&mut out2, sc, sr, &single, &mm, &rgb, &HudFacts::default());
+        let tile: Vec<&Cell> = out2.iter().filter(|c| c.style.bg == rgb.accent).collect();
+        assert_eq!(tile.len(), 2, "one pane still paints its 2-cell tile");
+        assert!(tile.iter().all(|c| c.ch == ' '), "the lone tile is blank");
     }
 
     #[test]
@@ -1528,7 +1515,11 @@ mod tests {
                 &HudFacts::default(),
             );
             let text: String = out.iter().map(|c| c.ch).collect();
-            assert!(text.contains('·'), "map remains visible");
+            assert!(
+                out.iter()
+                    .any(|c| c.ch == ' ' && c.style.bg == Palette::default().accent),
+                "map remains visible"
+            );
             for token in ["1-9", "attention", "hjkl", "keys", "⌥+/"] {
                 assert!(
                     !text.contains(token),
