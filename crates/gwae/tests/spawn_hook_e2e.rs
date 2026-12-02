@@ -41,7 +41,7 @@ impl Gwae {
             .expect("openpty");
         let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_gwae"));
         cmd.env("XDG_CONFIG_HOME", dir.join("cfg"));
-        cmd.env("TMPDIR", dir.join("tmp"));
+        cmd.env("GWAE_TMPDIR", dir.join("tmp"));
         cmd.env("TERM", "xterm-256color");
         cmd.env("SHELL", "/bin/sh");
         cmd.env("GWAE_NO_HARNESS_STATUS", "1");
@@ -136,7 +136,7 @@ fn spawn_cmd(
     c.env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HOME", std::env::var("HOME").unwrap_or_default())
-        .env("TMPDIR", tmp)
+        .env("GWAE_TMPDIR", tmp)
         .current_dir(cwd)
         .arg("spawn")
         .arg("--")
@@ -227,6 +227,7 @@ fn no_running_gwae_declines_and_reaps_stale_sockets() {
     let uid = unsafe { libc::getuid() };
     let dir = tmp.join(format!("gwae-{uid}"));
     std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
     let stale = dir.join("2147483646.sock");
     std::fs::write(&stale, "").unwrap();
     let out = spawn_cmd(&tmp, &tmp, &[], &["true"]);

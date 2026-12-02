@@ -81,11 +81,38 @@ pub fn own_socket() -> Option<&'static Path> {
 }
 
 pub fn socket_dir() -> PathBuf {
+    socket_dir_from(&|k| std::env::var_os(k))
+}
+
+fn socket_dir_from(env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> PathBuf {
     #[cfg(unix)]
     let uid = unsafe { libc::getuid() };
     #[cfg(not(unix))]
     let uid = 0;
-    std::env::temp_dir().join(format!("gwae-{uid}"))
+    let base = env("GWAE_TMPDIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    base.join(format!("gwae-{uid}"))
+}
+
+#[cfg(unix)]
+fn dir_is_private(dir: &Path) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::symlink_metadata(dir).map_err(|e| e.to_string())?;
+    if !meta.file_type().is_dir() {
+        return Err("not a directory".into());
+    }
+    if meta.uid() != unsafe { libc::getuid() } {
+        return Err("owned by another user".into());
+    }
+    if meta.mode() & 0o077 != 0 {
+        return Err(format!(
+            "mode {:o} is group or world accessible",
+            meta.mode() & 0o777
+        ));
+    }
+    Ok(())
 }
 
 pub struct Listener {
@@ -157,7 +184,10 @@ where
         tracing::warn!("control: cannot create {}: {e}", dir.display());
         return None;
     }
-    let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    if let Err(e) = dir_is_private(&dir) {
+        tracing::warn!("control: refusing {}: {e}", dir.display());
+        return None;
+    }
     let path = dir.join(format!("{}.sock", std::process::id()));
     let _ = std::fs::remove_file(&path);
     let listener = match UnixListener::bind(&path) {
@@ -297,7 +327,11 @@ pub(crate) fn choose_target(
 
 #[cfg(unix)]
 fn discover() -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(socket_dir()) else {
+    let dir = socket_dir();
+    if dir_is_private(&dir).is_err() {
+        return Vec::new();
+    }
+    let Ok(entries) = std::fs::read_dir(&dir) else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -397,6 +431,37 @@ mod tests {
                 .find(|(n, _)| *n == k)
                 .map(|(_, v)| v.to_string())
         }
+    }
+
+    #[test]
+    fn socket_dir_ignores_tmpdir_and_honors_gwae_tmpdir() {
+        let uid = unsafe { libc::getuid() };
+        let only_tmpdir = |k: &str| (k == "TMPDIR").then(|| "/elsewhere".into());
+        assert_eq!(
+            socket_dir_from(&only_tmpdir),
+            PathBuf::from(format!("/tmp/gwae-{uid}"))
+        );
+        let both = |k: &str| match k {
+            "TMPDIR" => Some("/elsewhere".into()),
+            "GWAE_TMPDIR" => Some("/hatch".into()),
+            _ => None,
+        };
+        assert_eq!(
+            socket_dir_from(&both),
+            PathBuf::from(format!("/hatch/gwae-{uid}"))
+        );
+    }
+
+    #[test]
+    fn a_shared_socket_dir_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("gwae-ctl-perm-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(dir_is_private(&d).is_ok());
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(dir_is_private(&d).is_err());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
