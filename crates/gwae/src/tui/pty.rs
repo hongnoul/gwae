@@ -96,6 +96,7 @@ pub struct PtyPane {
     pub image_activity: Option<u64>,
     pub image_view: Option<ImageView>,
     pub(crate) promote_streak: u32,
+    pub(crate) veil_until: Option<std::time::Instant>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,6 +106,17 @@ pub struct ImageView {
 }
 
 impl PtyPane {
+    pub(crate) fn veiled(&mut self) -> bool {
+        match self.veil_until {
+            Some(t) if std::time::Instant::now() < t && !self.grid.alternate_screen() => true,
+            Some(_) => {
+                self.veil_until = None;
+                false
+            }
+            None => false,
+        }
+    }
+
     pub(crate) fn promote_streak(&self) -> u32 {
         self.promote_streak
     }
@@ -361,9 +373,12 @@ fn spawn_pane_env(
         legacy_images: Default::default(),
         image_view: None,
         promote_streak: 0,
+        veil_until: None,
         image_activity: None,
     })
 }
+
+pub(crate) const AGENT_VEIL: std::time::Duration = std::time::Duration::from_secs(3);
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_shell_with_input(
@@ -378,6 +393,7 @@ pub(crate) fn spawn_shell_with_input(
     host_cols: u16,
 ) -> Result<PtyPane, String> {
     let mut pane = spawn_pane_env(id, "", extra_env, gw, gh, tx, cwd, cell_pixels, host_cols)?;
+    pane.veil_until = Some(std::time::Instant::now() + AGENT_VEIL);
     let mut line = input.as_bytes().to_vec();
     line.push(b'\n');
     pane.writer
@@ -449,6 +465,7 @@ pub(crate) fn adopt_pane(
         legacy_images: Default::default(),
         image_view: None,
         promote_streak: 0,
+        veil_until: None,
         image_activity: None,
     })
 }
@@ -744,6 +761,7 @@ mod tests {
                 legacy_images: Default::default(),
                 image_view: None,
                 promote_streak: 0,
+                veil_until: None,
                 image_activity: None,
             },
         )]);
@@ -809,6 +827,7 @@ mod tests {
                 legacy_images: Default::default(),
                 image_view: None,
                 promote_streak: 0,
+                veil_until: None,
                 image_activity: None,
             }
         }
@@ -920,6 +939,7 @@ mod tests {
                     legacy_images: Default::default(),
                     image_view: None,
                     promote_streak: 0,
+                    veil_until: None,
                     image_activity: None,
                 },
                 replies,

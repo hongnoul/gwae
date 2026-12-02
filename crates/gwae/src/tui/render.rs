@@ -324,8 +324,13 @@ pub(crate) fn render_frame_with_images(
                 }
             }
         }
-        let image_only = pane.image_view.is_some() && !v.peek;
-        let image_blind = image_only && images.is_none();
+        let veiled = pane.veiled();
+        if veiled && is_focus {
+            focused_cursor_abs = None;
+        }
+        let image_view = pane.image_view.is_some() && !v.peek;
+        let image_blind = image_view && images.is_none();
+        let image_only = image_view || veiled;
         for gy in 0..v.rect.h {
             pane.legacy_images.begin_row();
             if images.is_some() && !v.peek && !image_only {
@@ -794,6 +799,69 @@ pub(crate) mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn agent_typeahead_stays_veiled_until_the_agent_takes_the_alt_screen() {
+        use crate::tui::pty::{feed_pane_output, PaneIo, PaneProc, PtyPane};
+        use gwae_layout::Width;
+        let mut layout = Layout::new(1);
+        let row = layout.focus.row;
+        if let Some(r) = layout.row_mut(row) {
+            r.columns.clear();
+        }
+        let pid = layout.alloc_pane();
+        layout.add_column(row, Width::Cells(40), vec![pid]);
+        let grid = gwae_term::Vt100Grid::new(gwae_term::Size { cols: 38, rows: 10 });
+        let mut pane = PtyPane {
+            master: PaneIo::Inherited(-1),
+            writer: Box::new(std::io::sink()),
+            child: PaneProc::Adopted(None),
+            grid,
+            pty_size: crate::geometry::CellPixels {
+                width: 8,
+                height: 16,
+            }
+            .pty_size(38, 10),
+            alive: true,
+            graphics_stream: Default::default(),
+            graphics: Default::default(),
+            legacy_images: Default::default(),
+            image_activity: None,
+            image_view: None,
+            promote_streak: 0,
+            veil_until: None,
+        };
+        feed_pane_output(&mut pane, b"jcode\r\n$ jcode", true, true);
+        let mut panes = HashMap::from([(pid, pane)]);
+        let text = |panes: &mut HashMap<PaneId, PtyPane>| {
+            let mut out = Vec::new();
+            render_frame(
+                &mut out,
+                &layout,
+                panes,
+                80,
+                14,
+                0,
+                &Palette::default(),
+                &no_map(),
+                None,
+            );
+            out.iter().map(|c| c.ch).collect::<String>()
+        };
+        assert!(
+            !text(&mut panes).contains("jcode"),
+            "typed agent line is veiled"
+        );
+        if let Some(p) = panes.get_mut(&pid) {
+            feed_pane_output(p, b"\x1b[?1049h\x1b[HAGENT", true, true);
+        }
+        assert!(
+            text(&mut panes).contains("AGENT"),
+            "agent UI shows once it owns the screen"
+        );
+        assert!(panes[&pid].veil_until.is_none(), "veil is dropped for good");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn renderer_reports_focused_cursor_in_screen_cells_for_ime_anchor() {
         use crate::tui::pty::{feed_pane_output, PaneIo, PaneProc, PtyPane};
         use gwae_layout::Width;
@@ -822,6 +890,7 @@ pub(crate) mod tests {
             image_activity: None,
             image_view: None,
             promote_streak: 0,
+            veil_until: None,
         };
         feed_pane_output(&mut pane, b"\x1b[4;4Hab", true, true);
         assert_eq!(pane.grid.cursor_position(), (3, 5));
@@ -913,6 +982,7 @@ pub(crate) mod tests {
             image_activity: None,
             image_view: None,
             promote_streak: 0,
+            veil_until: None,
         };
         let mut bytes =
             format!("\x1b[?25l\x1b_Ga=T,U=1,q=2,i=7,p=1,f=24,s=1,v=1,c={gc},r={gr};AQID\x1b\\")
@@ -1002,6 +1072,7 @@ pub(crate) mod tests {
             image_activity: None,
             image_view: None,
             promote_streak: 0,
+            veil_until: None,
         };
         feed_pane_output(
             &mut pane,

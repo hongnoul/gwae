@@ -388,6 +388,10 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
             rx.try_recv().ok()
         } else {
             let mut tick = input_poll_interval(cfg.input_poll_ms, last_activity.elapsed());
+            if let Some(due) = panes.values().filter_map(|p| p.veil_until).min() {
+                let until = due.saturating_duration_since(Instant::now());
+                tick = tick.min(until.max(std::time::Duration::from_millis(1)));
+            }
             if repaint_restore.is_pending() {
                 let until = repaint_restore
                     .due_at()
@@ -963,6 +967,7 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                 Cmd::Input(bytes) => {
                                     if let Some(pid) = focused_pane(&layout) {
                                         if let Some(p) = panes.get_mut(&pid) {
+                                            p.veil_until = None;
                                             if p.grid.scroll_to_bottom() {
                                                 dirty = true;
                                             }
@@ -1196,6 +1201,12 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
         }
 
         let now_for_hud = Instant::now();
+        if panes
+            .values()
+            .any(|p| p.veil_until.is_some_and(|t| now_for_hud >= t))
+        {
+            dirty = true;
+        }
         if let Some(t) = chord_alt_until {
             if now_for_hud >= t {
                 chord_alt_until = None;
