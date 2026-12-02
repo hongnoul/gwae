@@ -159,6 +159,7 @@ impl PtyPane {
             return false;
         };
         let hold = std::time::Instant::now() < t
+            && self.image_activity.is_none()
             && (!self.grid.alternate_screen() || !self.agent_screen_ready());
         if !hold {
             self.veil_until = None;
@@ -1076,6 +1077,45 @@ mod tests {
             assert!(out
                 .iter()
                 .all(|c| c.ch != crate::graphics_host::PLACEHOLDER));
+        }
+
+        #[test]
+        fn veil_lifts_when_an_inline_program_draws_an_image() {
+            let (mut pane, _) = pane_with_replies();
+            pane.veil_until =
+                Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
+            feed_pane_output(&mut pane, b"$ pdfpane a.pdf\r\n", true, false);
+            assert!(pane.veiled());
+            feed_pane_output(
+                &mut pane,
+                b"\x1b_Ga=T,i=7,f=24,s=1,v=1,C=1;AQID\x1b\\",
+                true,
+                false,
+            );
+            assert!(!pane.veiled());
+            assert!(pane.veil_until.is_none());
+        }
+
+        #[test]
+        fn veil_lifts_for_pdfpane_virtual_placements() {
+            let (mut pane, _) = pane_with_replies();
+            pane.veil_until =
+                Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
+            feed_pane_output(&mut pane, b"$ pdfpane a.pdf\r\n\x1b[?25l", true, true);
+            assert!(pane.veiled());
+            feed_pane_output(
+                &mut pane,
+                concat!(
+                    "\x1b_Ga=T,U=1,t=d,f=100,q=2,i=9,s=1,v=1,c=2,r=2,p=1,m=1;",
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQ\x1b\\",
+                    "\x1b_Gq=2,m=0;DwAEhQGAhKmMIQAAAABJRU5ErkJggg==\x1b\\",
+                    "\x1b_Ga=p,U=1,i=9,p=1,c=2,r=2,q=2\x1b\\",
+                )
+                .as_bytes(),
+                true,
+                true,
+            );
+            assert!(!pane.veiled());
         }
 
         #[test]
