@@ -358,16 +358,31 @@ fn spawn_pane_env(
     cell_pixels: CellPixels,
     host_cols: u16,
 ) -> Result<PtyPane, String> {
-    let pty = native_pty_system();
-    let size = cell_pixels.pty_size(gw, gh);
-    let pair = pty.openpty(size).map_err(|e| format!("openpty: {e}"))?;
-    let master = pair.master;
-    let slave = pair.slave;
     let argv = if cmd.trim().is_empty() {
         vec![default_shell()]
     } else {
         shell_split(cmd)
     };
+    spawn_pane_argv(id, argv, extra_env, gw, gh, tx, cwd, cell_pixels, host_cols)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn spawn_pane_argv(
+    id: PaneId,
+    argv: Vec<String>,
+    extra_env: &[(String, String)],
+    gw: u16,
+    gh: u16,
+    tx: Sender<PaneMsg>,
+    cwd: Option<&std::path::Path>,
+    cell_pixels: CellPixels,
+    host_cols: u16,
+) -> Result<PtyPane, String> {
+    let pty = native_pty_system();
+    let size = cell_pixels.pty_size(gw, gh);
+    let pair = pty.openpty(size).map_err(|e| format!("openpty: {e}"))?;
+    let master = pair.master;
+    let slave = pair.slave;
     if argv.is_empty() {
         return Err("empty command".into());
     }
@@ -655,6 +670,22 @@ pub(crate) fn sync_panes(
             continue;
         }
         if let Some(spec) = typeahead.remove(&pid) {
+            if let Some(argv) = spec.argv.clone() {
+                let pane = spawn_pane_argv(
+                    pid,
+                    argv,
+                    &spec.env,
+                    size.cols,
+                    size.rows,
+                    tx.clone(),
+                    spec.cwd.as_deref().or(focused_cwd).or(cwd),
+                    geometry.1,
+                    geometry.0.cols,
+                )?;
+                panes.insert(pid, pane);
+                tracing::debug!(pid, "spawned requested program directly");
+                continue;
+            }
             if spec.input.trim().is_empty() {
                 let pane = spawn_pane_env(
                     pid,
@@ -1082,8 +1113,7 @@ mod tests {
         #[test]
         fn veil_lifts_when_an_inline_program_draws_an_image() {
             let (mut pane, _) = pane_with_replies();
-            pane.veil_until =
-                Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
+            pane.veil_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
             feed_pane_output(&mut pane, b"$ pdfpane a.pdf\r\n", true, false);
             assert!(pane.veiled());
             feed_pane_output(
@@ -1099,8 +1129,7 @@ mod tests {
         #[test]
         fn veil_lifts_for_pdfpane_virtual_placements() {
             let (mut pane, _) = pane_with_replies();
-            pane.veil_until =
-                Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
+            pane.veil_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
             feed_pane_output(&mut pane, b"$ pdfpane a.pdf\r\n\x1b[?25l", true, true);
             assert!(pane.veiled());
             feed_pane_output(

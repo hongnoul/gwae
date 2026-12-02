@@ -57,6 +57,7 @@ pub struct SpawnSpec {
     pub input: String,
     pub cwd: Option<PathBuf>,
     pub env: Vec<(String, String)>,
+    pub argv: Option<Vec<String>>,
 }
 
 #[derive(Debug)]
@@ -71,12 +72,60 @@ impl ControlRequest {
     }
 
     pub fn spec(&self) -> SpawnSpec {
+        let path = self
+            .spawn
+            .env
+            .iter()
+            .rev()
+            .find(|(k, _)| k == "PATH")
+            .map(|(_, v)| v.clone())
+            .or_else(|| std::env::var("PATH").ok())
+            .unwrap_or_default();
+        let program = self
+            .spawn
+            .argv
+            .first()
+            .and_then(|a| resolve_program(a, self.spawn.cwd.as_deref(), &path));
         SpawnSpec {
             input: shell_line(&self.spawn.argv),
             cwd: self.spawn.cwd.clone(),
             env: self.spawn.env.clone(),
+            argv: program.map(|p| {
+                std::iter::once(p.to_string_lossy().into_owned())
+                    .chain(self.spawn.argv[1..].iter().cloned())
+                    .collect()
+            }),
         }
     }
+}
+
+#[cfg(unix)]
+fn is_executable(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn is_executable(p: &Path) -> bool {
+    p.is_file()
+}
+
+pub(crate) fn resolve_program(name: &str, cwd: Option<&Path>, path: &str) -> Option<PathBuf> {
+    if name.is_empty() {
+        return None;
+    }
+    if name.contains('/') {
+        let p = Path::new(name);
+        let full = match cwd {
+            Some(dir) if p.is_relative() => dir.join(p),
+            _ => p.to_path_buf(),
+        };
+        return is_executable(&full).then_some(full);
+    }
+    std::env::split_paths(path)
+        .filter(|d| d.is_absolute())
+        .map(|d| d.join(name))
+        .find(|c| is_executable(c))
 }
 
 static OWN_SOCKET: OnceLock<PathBuf> = OnceLock::new();
@@ -494,6 +543,35 @@ mod tests {
         assert!(choose_target(&env, &Vec::new).is_err());
         let two = || vec![PathBuf::from("a"), PathBuf::from("b")];
         assert!(choose_target(&env, &two).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn spawn_requests_resolve_to_a_direct_program_or_fall_back_to_the_shell() {
+        let req = |argv: &[&str], path: &str| {
+            let (tx, _rx) = std::sync::mpsc::channel();
+            ControlRequest {
+                spawn: SpawnRequest {
+                    argv: argv.iter().map(|s| s.to_string()).collect(),
+                    cwd: Some(PathBuf::from("/")),
+                    env: vec![("PATH".into(), path.into())],
+                    focus: false,
+                    width: None,
+                },
+                reply: tx,
+            }
+            .spec()
+        };
+        let found = req(&["sh", "-c", "exit 0"], "relative/dir:/bin");
+        assert_eq!(
+            found.argv,
+            Some(vec!["/bin/sh".into(), "-c".into(), "exit 0".into()])
+        );
+        assert_eq!(found.input, "'sh' '-c' 'exit 0'");
+        assert_eq!(req(&["some-alias-gwae-test"], "/bin").argv, None);
+        assert_eq!(req(&["sh"], "relative/only").argv, None);
+        assert_eq!(req(&["bin/sh"], "").argv, Some(vec!["/bin/sh".into()]));
+        assert_eq!(req(&["/etc/hosts"], "").argv, None);
     }
 
     #[test]

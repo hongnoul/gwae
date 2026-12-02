@@ -164,6 +164,7 @@ fn launch_strip(
             input: line,
             cwd: start,
             env: ex.env(),
+            ..Default::default()
         },
     );
     explorers.insert(pid, ex);
@@ -652,6 +653,7 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                         input: line,
                                         cwd: Some(d),
                                         env,
+                                        ..Default::default()
                                     },
                                 );
                             }
