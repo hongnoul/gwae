@@ -346,11 +346,84 @@ fn typing_a_name_and_pressing_enter_lands_in_the_repo_not_a_namesake_folder() {
         got.ends_with("git/hwatu"),
         "enter should take the repo, not ~/Documents/notes/hwatu; got {got:?}"
     );
-    let hist = std::fs::read_to_string(root.join("state/gwae/spawn-history.json"))
-        .unwrap_or_default();
+    let hist =
+        std::fs::read_to_string(root.join("state/gwae/spawn-history.json")).unwrap_or_default();
     assert!(
         hist.contains("git/hwatu") && hist.contains("\"hwatu\""),
         "the pick and its query are remembered; got {hist:?}"
+    );
+    s.kill();
+}
+
+fn lucky_root() -> PathBuf {
+    let root = temp_root();
+    for d in [
+        "git/.git",
+        "git/hwatu/.git",
+        "git/hwatu/docs",
+        "git/hwatu/src",
+        "Documents/notes/hwatu",
+    ] {
+        std::fs::create_dir_all(root.join(d)).unwrap();
+    }
+    root
+}
+
+fn spawn_and_probe(s: &mut Session, root: &Path) -> String {
+    let _ = s.drain();
+    s.send(b"\x1b\r");
+    let _ = s.drain();
+    s.send(format!("pwd > {}\r", root.join("after").display()).as_bytes());
+    probe_result(root, "after")
+}
+
+#[test]
+fn after_the_lucky_enter_j_and_k_walk_the_subdirectories() {
+    let root = lucky_root();
+    let mut s = Session::start(&root, "", "sleep 60", &root, &[]);
+    let _ = s.drain();
+    s.send(OPT_D);
+    let _ = s.drain_until("~/git/hwatu", Duration::from_secs(8));
+    let _ = s.drain();
+    s.send(b"hwatu");
+    let _ = s.drain();
+    s.send(ENTER);
+    let locked = s.drain_until("~/git/hwatu/docs", Duration::from_secs(8));
+    assert!(
+        locked.contains("~/git/hwatu/docs"),
+        "enter locks in the repo and lists its subdirectories; got:\n{locked}"
+    );
+    let _ = s.drain();
+    s.send(b"j");
+    let _ = s.drain();
+    s.send(b"j");
+    let _ = s.drain();
+    s.send(ENTER);
+    let got = spawn_and_probe(&mut s, &root);
+    assert!(
+        got.ends_with("git/hwatu/src"),
+        "j moves down the subdirectory list instead of typing; got {got:?}"
+    );
+    s.kill();
+}
+
+#[test]
+fn tab_cycles_to_the_next_suggestion() {
+    let root = lucky_root();
+    let mut s = Session::start(&root, "", "sleep 60", &root, &[]);
+    let _ = s.drain();
+    s.send(OPT_D);
+    let _ = s.drain_until("~/git/hwatu", Duration::from_secs(8));
+    let _ = s.drain();
+    s.send(b"hwatu");
+    let _ = s.drain();
+    s.send(b"\t");
+    let _ = s.drain();
+    s.send(ENTER);
+    let got = spawn_and_probe(&mut s, &root);
+    assert!(
+        got.ends_with("Documents/notes/hwatu"),
+        "tab moves past the lucky suggestion to the next one; got {got:?}"
     );
     s.kill();
 }

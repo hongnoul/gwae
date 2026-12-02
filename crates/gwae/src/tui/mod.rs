@@ -46,7 +46,7 @@ pub(crate) use config_io::perform_reload;
 pub(crate) use config_io::write_harness_dir;
 pub(crate) use input::{
     apply_native_option, focused_pane, handle_key, is_alt_modifier, layout_pane_count,
-    picker_paste_query, picker_step, Cmd,
+    picker_paste_query, Cmd,
 };
 
 mod platform;

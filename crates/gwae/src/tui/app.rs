@@ -870,9 +870,7 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                             let alt = ke.modifiers.contains(KeyModifiers::ALT);
                             let mut chosen: Option<(std::path::PathBuf, bool)> = None;
                             let mut close = false;
-                            if let Some(d) = picker_step(&ke) {
-                                pick.step(d);
-                            } else {
+                            if !pick.nav(&ke) {
                                 match ke.code {
                                     KeyCode::Esc => close = true,
                                     KeyCode::Backspace => {

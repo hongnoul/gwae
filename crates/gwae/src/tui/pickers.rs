@@ -152,6 +152,35 @@ impl DirPicker {
             tracing::warn!("spawn history save error: {e}");
         }
     }
+    pub(crate) fn locked(&self) -> bool {
+        self.asked.is_some() && self.browse().is_some()
+    }
+    pub(crate) fn cycle(&mut self, d: i32) {
+        let n = self.shown().len();
+        if n == 0 {
+            self.sel = 0;
+            return;
+        }
+        self.sel = (self.sel as i32 + d).rem_euclid(n as i32) as usize;
+    }
+    pub(crate) fn nav(&mut self, ke: &crossterm::event::KeyEvent) -> bool {
+        use crossterm::event::{KeyCode, KeyModifiers};
+        let plain = !ke
+            .modifiers
+            .intersects(KeyModifiers::ALT | KeyModifiers::CONTROL | KeyModifiers::SUPER);
+        match ke.code {
+            KeyCode::Tab if ke.modifiers.contains(KeyModifiers::SHIFT) => self.cycle(-1),
+            KeyCode::Tab => self.cycle(1),
+            KeyCode::BackTab => self.cycle(-1),
+            KeyCode::Char('j') if plain && self.locked() => self.step(1),
+            KeyCode::Char('k') if plain && self.locked() => self.step(-1),
+            _ => match super::input::picker_step(ke) {
+                Some(d) => self.step(d),
+                None => return false,
+            },
+        }
+        true
+    }
     pub(crate) fn step(&mut self, d: i32) {
         let n = self.shown().len();
         if n == 0 {
@@ -186,7 +215,9 @@ pub(crate) fn draw_dir_picker(
 ) {
     let shown = pick.shown();
     let title = format!(" {}\u{258f} ", pick.query);
-    let bw = (cols as usize / 4).max(20).min((cols as usize).saturating_sub(2));
+    let bw = (cols as usize / 4)
+        .max(20)
+        .min((cols as usize).saturating_sub(2));
     let bh = (bw / 2).max(4).min((rows as usize).saturating_sub(2));
     let rows_shown = bh.saturating_sub(3).max(1);
     if bw < 6 || (rows as usize) < bh + 2 {
@@ -447,16 +478,72 @@ mod tests {
                 .map(|row| row.iter().map(|cell| cell.ch).collect())
                 .collect();
             assert!(
-                lines.iter().any(|line| line.contains("fresh-scaffold\u{258f}")),
+                lines
+                    .iter()
+                    .any(|line| line.contains("fresh-scaffold\u{258f}")),
                 "{cols}: {lines:?}"
             );
             assert!(
-                lines.iter().any(|line| line.contains("…")
-                    && line.contains("fresh-scaffold")),
+                lines
+                    .iter()
+                    .any(|line| line.contains("…") && line.contains("fresh-scaffold")),
                 "keep the basename visible at {cols} columns: {lines:?}"
             );
             assert_eq!(pick.current().unwrap().path, pick.all[0].path);
         }
+    }
+
+    #[test]
+    fn tab_cycles_suggestions_and_j_k_walk_subdirs_once_locked_in() {
+        let root = std::env::temp_dir().join(format!("gwae-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for d in ["alpha/one", "alpha/two", "beta", "gamma"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let root = root.canonicalize().unwrap();
+        let mk = |p: std::path::PathBuf| crate::spawndir::Candidate {
+            label: crate::spawndir::tilde(&p),
+            path: p,
+            origin: "project",
+            project: true,
+        };
+        let mut pick = DirPicker::new(
+            vec![mk(root.join("alpha")), mk(root.join("beta")), mk(root.join("gamma"))],
+            String::new(),
+            None,
+            crate::spawndir::History::default(),
+        );
+        let key = |c: KeyCode, m: KeyModifiers| KeyEvent::new(c, m);
+        let n = pick.shown().len();
+        assert!(n >= 3);
+        assert!(pick.nav(&key(KeyCode::Tab, KeyModifiers::NONE)));
+        assert_eq!(pick.sel, 1);
+        assert!(pick.nav(&key(KeyCode::BackTab, KeyModifiers::SHIFT)));
+        assert!(pick.nav(&key(KeyCode::BackTab, KeyModifiers::SHIFT)));
+        assert_eq!(pick.sel, n - 1, "tab cycles around the ends");
+        assert!(pick.nav(&key(KeyCode::Tab, KeyModifiers::NONE)));
+        assert_eq!(pick.sel, 0);
+        assert!(!pick.nav(&key(KeyCode::Char('j'), KeyModifiers::NONE)));
+        assert!(!pick.locked());
+
+        let alpha = pick
+            .shown()
+            .into_iter()
+            .find(|c| c.path == root.join("alpha"))
+            .unwrap();
+        assert!(pick.drill(&alpha));
+        assert!(pick.locked());
+        let paths: Vec<_> = pick.shown().into_iter().map(|c| c.path).collect();
+        assert_eq!(paths, vec![root.join("alpha"), root.join("alpha/one"), root.join("alpha/two")]);
+        assert!(pick.nav(&key(KeyCode::Char('j'), KeyModifiers::NONE)));
+        assert!(pick.nav(&key(KeyCode::Char('j'), KeyModifiers::NONE)));
+        assert!(pick.nav(&key(KeyCode::Char('j'), KeyModifiers::NONE)));
+        assert_eq!(pick.current().unwrap().path, root.join("alpha/two"));
+        assert!(pick.nav(&key(KeyCode::Char('k'), KeyModifiers::NONE)));
+        assert_eq!(pick.current().unwrap().path, root.join("alpha/one"));
+        assert!(pick.query.ends_with("/alpha/"), "j/k never reach the query");
+        assert!(!pick.nav(&key(KeyCode::Char('x'), KeyModifiers::NONE)));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -483,7 +570,10 @@ mod tests {
         assert!(pick.drill(&mk(root.join("a"))));
         assert!(pick.query.ends_with("/a/"));
         let paths: Vec<_> = pick.shown().into_iter().map(|c| c.path).collect();
-        assert_eq!(paths, vec![root.join("a"), root.join("a/x"), root.join("a/y")]);
+        assert_eq!(
+            paths,
+            vec![root.join("a"), root.join("a/x"), root.join("a/y")]
+        );
         assert!(!pick.drill(&pick.current().unwrap()));
         assert_eq!(pick.asked.as_deref(), Some(""));
         pick.query.push('y');
