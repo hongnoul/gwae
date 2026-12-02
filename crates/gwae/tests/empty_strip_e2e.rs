@@ -376,8 +376,13 @@ fn a_chosen_file_runs_then_in_its_directory() {
 }
 
 #[test]
-fn quitting_the_command_without_a_choice_closes_it_without_the_picker() {
-    let mut s = Session::start("[empty_strip]\ncommand = \"sh -c 'echo STRIP_CMD; sleep 1'\"\n");
+fn quitting_the_command_without_a_choice_deletes_the_strip_and_lands_on_the_one_above() {
+    let mut s = Session::start_with_helper(
+        "[empty_strip]\ncommand = \"sh -c 'echo STRIP_CMD; sleep 1'\"\n",
+        "#!/bin/sh\necho UPPER_STRIP\nexec sleep 60\n",
+        140,
+        false,
+    );
     std::thread::sleep(Duration::from_millis(800));
     let _ = s.drain();
     s.send(b"\x1bj");
@@ -386,4 +391,12 @@ fn quitting_the_command_without_a_choice_closes_it_without_the_picker() {
     let shown = screen(&s);
     assert!(!shown.iter().any(|r| r.contains("\u{258f}")), "no picker, got {shown:#?}");
     assert!(!flat(&s).contains("STRIP_CMD"), "the command pane is gone, got {shown:#?}");
+    assert!(flat(&s).contains("UPPER_STRIP"), "focus resolves to the strip above, got {shown:#?}");
+    std::thread::sleep(Duration::from_millis(1500));
+    let _ = s.drain();
+    assert!(
+        !flat(&s).contains("STRIP_CMD"),
+        "the command does not reopen, got {:#?}",
+        screen(&s)
+    );
 }
