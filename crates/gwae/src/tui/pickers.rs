@@ -97,7 +97,7 @@ impl DirPicker {
             return;
         }
         let i = self.sel as i32 + d;
-        self.sel = i.rem_euclid(n as i32) as usize;
+        self.sel = i.clamp(0, n as i32 - 1) as usize;
     }
 }
 
