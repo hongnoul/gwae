@@ -679,19 +679,3 @@ fn cycle_width_scrolls_rightmost_column_into_view() {
         );
     }
 }
-
-#[test]
-fn new_columns_split_the_screen_progressively_until_four() {
-    let mut l = Layout::progressive(1);
-    let widths = |l: &Layout| -> Vec<Width> { l.rows[0].columns.iter().map(|c| c.width).collect() };
-    assert_eq!(widths(&l), vec![Width::Preset(Preset::Full)]);
-    for (n, p) in [(2, Preset::Half), (3, Preset::Third), (4, Preset::Quarter)] {
-        l.apply(Action::NewColumn, view(), follow()).unwrap();
-        assert_eq!(widths(&l), vec![Width::Preset(p); n]);
-    }
-    l.rows[0].columns[0].width = Width::Preset(Preset::Half);
-    l.apply(Action::NewColumn, view(), follow()).unwrap();
-    let w = widths(&l);
-    assert_eq!(w.len(), 5);
-    assert_eq!(w[0], Width::Preset(Preset::Half), "past four, widths are left alone");
-}

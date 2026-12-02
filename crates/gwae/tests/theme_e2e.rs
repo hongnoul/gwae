@@ -11,7 +11,7 @@ fn frame_count(out: &[u8]) -> usize {
 }
 
 fn paint_with_config(config_body: &str) -> String {
-    paint_with_config_raw(&format!("default_column_width = \"quarter\"\n{config_body}\n"))
+    paint_with_config_raw(&format!("{config_body}\n"))
 }
 
 fn paint_with_config_raw(config_body: &str) -> String {
@@ -116,7 +116,7 @@ fn assert_retro_chrome(painted: &str, ctx: &str) {
         "{ctx} must paint the focus ring bold; capture has no SGR bold",
     );
     assert!(
-        ctx == "a broken config" || painted.contains(&bg_seq(0x00, 0x00, 0x00)),
+        painted.contains(&bg_seq(0x00, 0x00, 0x00)),
         "{ctx} must paint true-black panel backgrounds",
     );
     assert!(

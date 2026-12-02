@@ -48,7 +48,7 @@ pub enum ImagePane {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    pub default_column_width: Option<Width>,
+    pub default_column_width: Width,
     pub agent: String,
     pub agent_dir: String,
     #[serde(default = "default_spawn_in_focused_cwd")]
@@ -71,7 +71,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Config {
-            default_column_width: None,
+            default_column_width: Width::DEFAULT,
             agent: String::new(),
             agent_dir: String::new(),
             spawn_in_focused_cwd: default_spawn_in_focused_cwd(),
