@@ -854,32 +854,10 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                             cfg.image_pane == crate::config::ImagePane::Auto,
                         );
                         p.last_output = Instant::now();
-                        // Explicit OSC 133 status beats the activity
-                        // heuristic from the first marker onward, for any
-                        // pane (a shell-integrated plain shell is
-                        // trustworthy). `Running` is the exception: it is an
-                        // agent claim, so a non-agent pane's `133;C` (an
-                        // editor, a pager, any foreground command in a plain
-                        // shell) reads as neutral, not "working". The
-                        // heuristic below it is agent-only too: a plain
-                        // shell's output claims nothing.
-                        // The scan folds markers over the pane's current
-                        // status, so a `Failed` verdict survives the prompt
-                        // marker that follows it (same read or a later one)
-                        // and clears only on the next command start.
-                        let cur = layout
-                            .panes
-                            .get(&pid)
-                            .map(|lp| lp.status)
-                            .unwrap_or(PaneStatus::Plain);
-                        if let Some(st) = scan_osc133(cur, &bytes) {
-                            p.saw_osc133 = true;
-                            if let Some(lp) = layout.panes.get_mut(&pid) {
-                                lp.status = osc_status(st, agent_panes.contains(&pid));
-                            }
-                        } else if !p.saw_osc133 && agent_panes.contains(&pid) {
-                            // Fresh output from a protocol-less *agent* pane:
-                            // working.
+                        // Fresh output from an *agent* pane: working
+                        // (activity heuristic). A plain shell's output
+                        // claims nothing.
+                        if agent_panes.contains(&pid) {
                             if let Some(lp) = layout.panes.get_mut(&pid) {
                                 lp.status = PaneStatus::Running;
                             }
@@ -1016,7 +994,7 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
             _ => std::collections::HashSet::new(),
         };
         for (pid, p) in panes.iter() {
-            if p.saw_osc133 || !agent_panes.contains(pid) || daemon_covers.contains(pid) {
+            if !agent_panes.contains(pid) || daemon_covers.contains(pid) {
                 continue;
             }
             let quiet = now.duration_since(p.last_output) >= QUIET_AFTER;

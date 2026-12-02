@@ -83,11 +83,9 @@ use mouse::{
     wheel_scroll_delta, MouseRole, WHEEL_SCROLL_LINES,
 };
 
-mod osc;
 mod shell;
 mod title;
 
-use osc::{osc_status, scan_osc133};
 use shell::agent_gateway_cmd;
 pub use shell::{default_shell, shell_split};
 use title::emit_title;

@@ -664,58 +664,6 @@ fn a_failed_daemon_session_paints_the_failed_glyph() {
     s.kill();
 }
 
-/// The verdict-then-prompt read that made `Failed` unrenderable before the
-/// sticky rule: a shell-integrated pane emits `133;D;1` (failed) and its
-/// prompt's `133;A` in one burst. The ✗ must survive to the dashboard, and
-/// a new command start must clear it back to a live status.
-#[cfg(unix)]
-#[test]
-fn a_shell_failure_verdict_survives_its_own_prompt() {
-    // The helper emits the exact burst a real fish/zsh integration writes
-    // after a failed command, then waits; on any input it starts a new
-    // "command" (133;C), which must clear the verdict.
-    const FAILING_SHELL: &str = "#!/bin/sh\n\
-        stty -echo\n\
-        printf '\\033]2;pane-failed\\007'\n\
-        printf '\\033]133;D;1\\007\\033]133;A\\007$ '\n\
-        while read -r _; do\n\
-            printf '\\033]133;C\\007working...'\n\
-        done\n";
-    let mut s = Session::start_with_helper("startup_panes = 1\n", FAILING_SHELL, 140, true);
-    let _ = s.drain();
-    // Tile 1 must be unfocused to show its fill. The new column runs the
-    // same helper, which is fine: only tile 1 is judged.
-    unfocus_first(&mut s);
-    reveal_first_tile(
-        &mut s,
-        FAILED_BG,
-        None,
-        15,
-        "the failure verdict never survived the prompt",
-    );
-    // A new command start clears it: the pane moved on. Input goes to the
-    // focused pane, so focus pane 1.1 first, then step back off it.
-    s.send(&alt(b'h'));
-    std::thread::sleep(Duration::from_millis(200));
-    s.send(b"\r");
-    std::thread::sleep(Duration::from_millis(200));
-    s.send(&alt(b'l'));
-    std::thread::sleep(Duration::from_millis(200));
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
-    loop {
-        let _ = reveal_raw_with(&mut s, b'l');
-        if first_tile_bg(&s) != Some(FAILED_BG) {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "a new command must clear the stale verdict: {}",
-            s.screen.visible_text()
-        );
-    }
-    s.kill();
-}
-
 /// Open a second column so focus leaves pane 1.1: the focused tile wears the
 /// accent fill and hides status, so status tests read the unfocused tile 1.
 fn unfocus_first(s: &mut Session) {
