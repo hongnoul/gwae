@@ -1,6 +1,19 @@
+use super::pty::spawn_shell_with_input;
 use super::render::chrome_rows;
 use super::*;
 use std::time::Duration;
+
+const WARM_ID_BASE: PaneId = 1 << 48;
+const WARM_STARTUP_DELAY: Duration = Duration::from_millis(1500);
+const WARM_REFILL_DELAY: Duration = Duration::from_millis(400);
+const WARM_RETRY_DELAY: Duration = Duration::from_secs(10);
+
+struct WarmAgent {
+    id: PaneId,
+    pane: PtyPane,
+    cwd: Option<std::path::PathBuf>,
+    agent: String,
+}
 
 const DESTRUCTIVE_HOLD_WINDOW: Duration = Duration::from_millis(500);
 const AUTO_REPEAT_GAP: Duration = Duration::from_millis(110);
@@ -330,6 +343,10 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
     let mut hud_active: bool = cfg.startup_hud && !reloading;
     let mut hud_plan: Option<HudPlan> = None;
     let mut typeahead: HashMap<PaneId, crate::control::SpawnSpec> = HashMap::new();
+    let mut warm: Option<WarmAgent> = None;
+    let mut warm_next_id: PaneId = WARM_ID_BASE;
+    let mut warm_due: Option<Instant> = Some(Instant::now() + WARM_STARTUP_DELAY);
+    let mut pane_alias: HashMap<PaneId, PaneId> = HashMap::new();
     let mut repaint_restore = RepaintRestore::default();
     if reloading {
         repaint_restore = nudge_repaint(&mut panes);
@@ -388,7 +405,12 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
             rx.try_recv().ok()
         } else {
             let mut tick = input_poll_interval(cfg.input_poll_ms, last_activity.elapsed());
-            if let Some(due) = panes.values().filter_map(|p| p.veil_until).min() {
+            if let Some(due) = panes
+                .values()
+                .filter_map(|p| p.veil_until)
+                .chain(warm_due.filter(|_| warm.is_none() && cfg.prewarm_agent))
+                .min()
+            {
                 let until = due.saturating_duration_since(Instant::now());
                 tick = tick.min(until.max(std::time::Duration::from_millis(1)));
             }
@@ -426,7 +448,13 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                     }
                 }
                 PaneMsg::Output(pid, bytes) => {
-                    if let Some(p) = panes.get_mut(&pid) {
+                    let pid = pane_alias.get(&pid).copied().unwrap_or(pid);
+                    if let Some(w) = warm.as_mut().filter(|w| w.id == pid) {
+                        w.pane
+                            .grid
+                            .set_cell_size(cell_pixels.width, cell_pixels.height);
+                        feed_pane_output(&mut w.pane, &bytes, host_kitty_graphics, false);
+                    } else if let Some(p) = panes.get_mut(&pid) {
                         p.grid.set_cell_size(cell_pixels.width, cell_pixels.height);
                         feed_pane_output(
                             p,
@@ -438,6 +466,13 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                     }
                 }
                 PaneMsg::Exited(pid) => {
+                    let pid = pane_alias.remove(&pid).unwrap_or(pid);
+                    if warm.as_ref().is_some_and(|w| w.id == pid) {
+                        warm = None;
+                        warm_due = Some(Instant::now() + WARM_RETRY_DELAY);
+                        next_msg = rx.try_recv().ok();
+                        continue;
+                    }
                     if let Some(p) = panes.get_mut(&pid) {
                         p.alive = false;
                     }
@@ -632,6 +667,10 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                             tracing::info!("hot reload: binary changed, execing new image");
                             let _ = stdout.write_all(&host_images.clear());
                             restore_terminal(&mut stdout, kitty_keyboard);
+                            if let Some(mut w) = warm.take() {
+                                kill_pane_tree(&mut w.pane.child);
+                                warm_due = Some(Instant::now() + WARM_RETRY_DELAY);
+                            }
                             match perform_reload(
                                 &layout,
                                 &panes,
@@ -934,8 +973,19 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                             cfg.spawn_follows_focused_cwd(),
                                             hatchery_owner,
                                         );
+                                        let line = agent_line(&cfg.agent);
+                                        let effective_cwd =
+                                            focused_cwd.clone().or_else(|| spawn_dir.clone());
                                         let _ = layout.apply(a, v, f);
-                                        if let Some(pid) = focused_pane(&layout) {
+                                        warm_due = Some(Instant::now() + WARM_REFILL_DELAY);
+                                        let ready = warm
+                                            .take_if(|w| w.agent == line && w.cwd == effective_cwd);
+                                        if let (Some(pid), Some(w)) = (focused_pane(&layout), ready)
+                                        {
+                                            pane_alias.insert(w.id, pid);
+                                            panes.insert(pid, w.pane);
+                                            tracing::debug!(pid, "adopted prewarmed agent pane");
+                                        } else if let Some(pid) = focused_pane(&layout) {
                                             typeahead.insert(
                                                 pid,
                                                 crate::control::SpawnSpec {
@@ -1318,6 +1368,53 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
             dirty = false;
         }
 
+        if warm.is_none()
+            && cfg.prewarm_agent
+            && !needs_sync
+            && warm_due.is_some_and(|t| Instant::now() >= t)
+        {
+            warm_due = None;
+            let line = agent_line(&cfg.agent);
+            let cwd = focused_pane_cwd(
+                &layout,
+                &panes,
+                cfg.spawn_follows_focused_cwd(),
+                hatchery_owner,
+            )
+            .or_else(|| spawn_dir.clone());
+            let size = focused_pane(&layout)
+                .and_then(|pid| panes.get(&pid))
+                .map(|p| p.grid.size())
+                .unwrap_or(GridSize { cols, rows });
+            let id = warm_next_id;
+            warm_next_id += 1;
+            match spawn_shell_with_input(
+                id,
+                &line,
+                &[],
+                size.cols,
+                size.rows,
+                tx.clone(),
+                cwd.as_deref(),
+                cell_pixels,
+                cols,
+            ) {
+                Ok(pane) => {
+                    tracing::debug!(id, "prewarmed agent pane");
+                    warm = Some(WarmAgent {
+                        id,
+                        pane,
+                        cwd,
+                        agent: line,
+                    });
+                }
+                Err(e) => {
+                    tracing::warn!("prewarm agent: {e}");
+                    warm_due = Some(Instant::now() + WARM_RETRY_DELAY);
+                }
+            }
+        }
+
         if needs_sync {
             needs_sync = false;
             if let Err(e) = sync_panes(
@@ -1333,6 +1430,12 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                 tracing::error!("sync panes: {e}");
             }
             pending_focused_cwd = None;
+            if let Some(w) = warm.as_mut() {
+                if !layout.panes.is_empty() && w.agent != agent_line(&cfg.agent) {
+                    kill_pane_tree(&mut w.pane.child);
+                    warm = None;
+                }
+            }
             if host_kitty_graphics {
                 let live: std::collections::HashSet<u64> = panes.keys().copied().collect();
                 let deletes = host_images.retain_panes(&live);
@@ -1344,6 +1447,9 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
         }
     }
 
+    if let Some(mut w) = warm.take() {
+        kill_pane_tree(&mut w.pane.child);
+    }
     if let Some(path) = session_path.as_deref().filter(|_| !session_ended) {
         if layout.panes.is_empty() {
             crate::session::discard(path);

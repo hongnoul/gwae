@@ -26,6 +26,10 @@ fn default_startup_hud() -> bool {
     false
 }
 
+fn default_prewarm_agent() -> bool {
+    true
+}
+
 fn default_spawn_in_focused_cwd() -> bool {
     true
 }
@@ -53,6 +57,8 @@ pub struct Config {
     pub agent_dir: String,
     #[serde(default = "default_spawn_in_focused_cwd")]
     pub spawn_in_focused_cwd: bool,
+    #[serde(default = "default_prewarm_agent")]
+    pub prewarm_agent: bool,
     pub startup_panes: usize,
     #[serde(rename = "startup_pane", default)]
     pub startup_pane: Vec<StartupPane>,
@@ -75,6 +81,7 @@ impl Default for Config {
             agent: String::new(),
             agent_dir: String::new(),
             spawn_in_focused_cwd: default_spawn_in_focused_cwd(),
+            prewarm_agent: default_prewarm_agent(),
             startup_panes: 1,
             startup_command: String::new(),
             startup_pane: Vec::new(),
@@ -449,6 +456,13 @@ mod tests {
         let cfg = parse("default_agent = \"claude\"\nstartup_panes = 2\n");
         assert_eq!(cfg.agent, "");
         assert_eq!(cfg.startup_panes, 2);
+    }
+
+    #[test]
+    fn prewarm_agent_defaults_on_and_parses_false() {
+        assert!(parse("").prewarm_agent);
+        assert!(Config::default().prewarm_agent);
+        assert!(!parse("prewarm_agent = false").prewarm_agent);
     }
 
     #[test]

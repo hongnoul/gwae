@@ -6,6 +6,20 @@ changelog, updated per PR). The format is based on
 
 ## [Unreleased]
 
+### Added
+- **Agent panes open instantly.** gwae keeps one agent running in a hidden
+  pane (in the cwd a new agent would get) and hands it over on `⌥+;`, so
+  the agent UI is already drawn when the column appears. The next spare
+  warms 400ms later. If the spare is missing or its cwd or agent no longer
+  matches, the new pane stays blank until the agent takes the alt screen
+  (or 3s) instead of flashing the typed command. Set `prewarm_agent =
+  false` to skip the hidden agent.
+
+### Fixed
+- **Holding `⌥+q` stops when released.** Queued repeats of the same chord
+  are dropped after each kill, and a held kill never quits gwae through the
+  last pane.
+
 ### Removed
 - **Agent status is gone.** The OSC 133 scan, the output-activity heuristic,
   and the jcode daemon poll were unreliable, and the poll used an
