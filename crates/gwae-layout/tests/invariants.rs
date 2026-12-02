@@ -681,4 +681,3 @@ fn cycle_width_scrolls_rightmost_column_into_view() {
         );
     }
 }
-

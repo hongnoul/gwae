@@ -446,14 +446,15 @@ const PICKER_NAMED: &[(&str, PickerCommand)] = &[
 ];
 
 pub const DEFAULT_PICKER_BINDS: &[(&str, &str)] = &[
-    ("j", "down"),
-    ("k", "up"),
+    ("ctrl+j", "down"),
+    ("ctrl+k", "up"),
+    ("ctrl+n", "down"),
+    ("ctrl+p", "up"),
     ("down", "down"),
     ("up", "up"),
     ("tab", "down"),
     ("shift+tab", "up"),
     ("enter", "pick"),
-    ("space", "search"),
     ("esc", "cancel"),
 ];
 
@@ -667,21 +668,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn picker_layer_defaults_to_vim_list_keys_and_takes_overrides() {
+    fn picker_layer_defaults_to_ctrl_list_keys_and_takes_overrides() {
         let km = Keymap::default();
         let ev = |c: KeyCode, m: KeyModifiers| KeyEvent::new(c, m);
         assert_eq!(
-            km.picker_lookup(&ev(KeyCode::Char('j'), KeyModifiers::NONE)),
+            km.picker_lookup(&ev(KeyCode::Char('j'), KeyModifiers::CONTROL)),
             Some(PickerCommand::Down)
         );
         assert_eq!(
-            km.picker_lookup(&ev(KeyCode::Char('k'), KeyModifiers::NONE)),
+            km.picker_lookup(&ev(KeyCode::Char('k'), KeyModifiers::CONTROL)),
             Some(PickerCommand::Up)
         );
-        assert_eq!(
-            km.picker_lookup(&ev(KeyCode::Char(' '), KeyModifiers::NONE)),
-            Some(PickerCommand::Search)
-        );
+        for c in ['j', 'k', ' ', '/'] {
+            assert_eq!(
+                km.picker_lookup(&ev(KeyCode::Char(c), KeyModifiers::NONE)),
+                None
+            );
+        }
         assert_eq!(
             km.picker_lookup(&ev(KeyCode::Esc, KeyModifiers::NONE)),
             Some(PickerCommand::Cancel)
@@ -693,7 +696,7 @@ mod tests {
         );
         let mut w = Vec::new();
         let km = km.with_picker_overrides(
-            &map(&[("n", "picker_down"), ("j", "unbind"), ("x", "bogus")]),
+            &map(&[("n", "picker_down"), ("ctrl+j", "unbind"), ("x", "bogus")]),
             &mut w,
         );
         assert_eq!(
@@ -701,7 +704,7 @@ mod tests {
             Some(PickerCommand::Down)
         );
         assert_eq!(
-            km.picker_lookup(&ev(KeyCode::Char('j'), KeyModifiers::NONE)),
+            km.picker_lookup(&ev(KeyCode::Char('j'), KeyModifiers::CONTROL)),
             None
         );
         assert_eq!(w.len(), 1);

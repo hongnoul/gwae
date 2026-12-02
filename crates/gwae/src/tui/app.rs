@@ -987,17 +987,7 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                             let plain = !ke
                                 .modifiers
                                 .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
-                            let pcmd = if pick.searching {
-                                match ke.code {
-                                    KeyCode::Esc => Some(PickerCommand::Search),
-                                    KeyCode::Enter => Some(PickerCommand::Pick),
-                                    KeyCode::Up => Some(PickerCommand::Up),
-                                    KeyCode::Down => Some(PickerCommand::Down),
-                                    _ => None,
-                                }
-                            } else {
-                                crate::keymap::current().picker_lookup(&ke)
-                            };
+                            let pcmd = crate::keymap::current().picker_lookup(&ke);
                             let typed = pick.searching && pcmd.is_none() && !bound;
                             if pcmd.is_some() || typed || !bound {
                                 let mut chosen: Option<std::path::PathBuf> = None;
@@ -1005,12 +995,9 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                                 match pcmd {
                                     Some(PickerCommand::Down) => pick.step(1),
                                     Some(PickerCommand::Up) => pick.step(-1),
-                                    Some(PickerCommand::Search) => {
-                                        pick.searching = !pick.searching;
-                                    }
+                                    Some(PickerCommand::Search) => pick.searching = true,
                                     Some(PickerCommand::Cancel) => close = true,
                                     Some(PickerCommand::Pick) => {
-                                        pick.searching = false;
                                         if let Some(c) = pick.current() {
                                             chosen = Some(c.path);
                                             close = true;

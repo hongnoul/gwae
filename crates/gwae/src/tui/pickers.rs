@@ -26,7 +26,7 @@ impl DirPicker {
             base,
             hist,
             deepened: None,
-            searching: false,
+            searching: true,
             cache: std::cell::RefCell::new(None),
         }
     }
