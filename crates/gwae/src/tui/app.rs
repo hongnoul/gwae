@@ -461,7 +461,6 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
     let mut hud_active: bool = cfg.startup_hud && !reloading;
     let mut hud_plan: Option<HudPlan> = None;
     let mut typeahead: HashMap<PaneId, crate::control::SpawnSpec> = HashMap::new();
-    let mut spawn_chain: HashMap<PaneId, PaneId> = HashMap::new();
     let mut warm: Option<WarmAgent> = None;
     let mut warm_next_id: PaneId = WARM_ID_BASE;
     let mut warm_due: Option<Instant> = Some(Instant::now() + WARM_STARTUP_DELAY);
@@ -555,28 +554,9 @@ pub fn run_tui(command: Option<String>, cfg: Config, cli_dir: Option<String>) ->
                     let v = Viewport::new(cols);
                     let f = FollowScroll::default();
                     let prev = focused_pane(&layout);
-                    let origin = req
-                        .spawn
-                        .origin
-                        .map(|o| pane_alias.get(&o).copied().unwrap_or(o))
-                        .filter(|o| layout.locate_pane(*o).is_some());
-                    let anchor = origin.map(|o| {
-                        spawn_chain
-                            .get(&o)
-                            .copied()
-                            .filter(|c| layout.locate_pane(*c).is_some())
-                            .unwrap_or(o)
-                    });
-                    if let Some(a) = anchor.filter(|a| Some(*a) != prev) {
-                        let _ = layout.apply(Action::FocusPane(a), v, f);
-                    }
-                    let before = focused_pane(&layout);
                     let _ = layout.apply(Action::SpawnAgent, v, f);
-                    match focused_pane(&layout).filter(|p| Some(*p) != before) {
+                    match focused_pane(&layout).filter(|p| Some(*p) != prev) {
                         Some(pid) => {
-                            if let Some(o) = origin {
-                                spawn_chain.insert(o, pid);
-                            }
                             typeahead.insert(pid, req.spec());
                             if let Some(w) = req.spawn.width {
                                 if let Some((row, col, _)) = layout.locate_pane(pid) {
