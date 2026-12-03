@@ -381,7 +381,7 @@ fn dashboard_window_follows_focus_past_max_rows() {
 }
 
 #[test]
-fn held_kill_repeats_cannot_outrun_the_dashboard() {
+fn held_kill_drops_queued_repeats_and_stops_at_the_last_pane() {
     const KILL_REPEAT: &[u8] = b"\x1b[113;3:2u";
     let mut s = Session::start("startup_panes = 4\n");
     let _ = s.drain();
@@ -392,24 +392,26 @@ fn held_kill_repeats_cannot_outrun_the_dashboard() {
         "four panes start alive"
     );
 
-    for _ in 0..5 {
-        s.send(KILL_REPEAT);
-        std::thread::sleep(Duration::from_millis(60));
-    }
-    let _ = s.drain();
-    assert_eq!(
-        live_columns(&mut s),
-        vec![1, 2, 3, 4],
-        "held ⌥+q repeats must kill nothing; the dashboard must still show all four"
-    );
-
     s.send(&alt(b'q'));
+    s.send(&KILL_REPEAT.repeat(5));
     std::thread::sleep(Duration::from_millis(800));
     let _ = s.drain();
     assert_eq!(
         live_columns(&mut s),
         vec![1, 2, 3],
-        "one ⌥+q press kills exactly one pane and the dashboard tracks it"
+        "a press followed by a queued backlog of repeats kills exactly one pane"
+    );
+
+    for _ in 0..6 {
+        s.send(KILL_REPEAT);
+        std::thread::sleep(Duration::from_millis(60));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let _ = s.drain();
+    assert_eq!(
+        live_columns(&mut s),
+        vec![1],
+        "live held repeats keep closing panes but never quit through the last one"
     );
     s.kill();
 }

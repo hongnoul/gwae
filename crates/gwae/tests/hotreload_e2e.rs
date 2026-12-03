@@ -519,8 +519,11 @@ fn a_picked_spawn_directory_survives_a_reload() {
 #[test]
 fn an_agent_pane_survives_a_reload_as_the_same_process() {
     let mut s = Session::start("sh -i");
-    std::fs::write(s.dir.join("gwae/gwae.toml"), "agent = \"/bin/cat\"\n")
-        .expect("config with an identifiable agent");
+    std::fs::write(
+        s.dir.join("gwae/gwae.toml"),
+        "agent = \"/bin/cat\"\nprewarm_agent = false\n",
+    )
+    .expect("config with an identifiable agent");
     std::thread::sleep(Duration::from_secs(2));
 
     s.writer.write_all(b"\x1b;").expect("spawn agent");
