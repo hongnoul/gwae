@@ -143,6 +143,8 @@ pub(crate) fn tile_colors(bg: CColor, pal: &Palette) -> (CColor, CColor) {
     }
 }
 
+pub(crate) const DEV_FOCUS_COLOR: CColor = CColor::Rgb(59, 130, 246);
+
 pub(crate) const TILE_H: u16 = 1;
 pub(crate) const TILE_W: u16 = 2;
 
@@ -350,7 +352,9 @@ pub(crate) fn paint_center_minimap(
         if tile.y as usize >= plan.row_y.len() {
             continue;
         }
-        let bgc = if tile.focus_col {
+        let bgc = if tile.focus_col && crate::reload::enabled() {
+            DEV_FOCUS_COLOR
+        } else if tile.focus_col {
             focus_color
         } else {
             pal.overlay
