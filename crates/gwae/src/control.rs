@@ -578,6 +578,7 @@ mod tests {
         assert_eq!(req(&["/etc/hosts"], "").argv, None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn shell_line_quotes_spaces_and_single_quotes() {
         let argv: Vec<String> = ["echo", "a b", "it's", "", "$HOME;`x`"]

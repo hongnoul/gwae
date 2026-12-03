@@ -212,6 +212,7 @@ mod tests {
         assert_eq!(filter(&cands, "  ").len(), 2);
     }
 
+    #[cfg(unix)]
     #[test]
     fn deepen_reaches_past_the_normal_depth_and_skips_known_paths() {
         let root = std::env::temp_dir().join(format!("gwae-deepen-{}", std::process::id()));
