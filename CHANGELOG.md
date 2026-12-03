@@ -6,48 +6,73 @@ changelog, updated per PR). The format is based on
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-02
+
 ### Added
-- **Empty strips open the lucky spawn dir picker again.** It only appears in
-  an empty strip (no keybind). `j`/`k` move through the ranked list, `/`
-  starts typing a query and `esc` stops typing (a second `esc` dismisses),
-  and `enter` picks in one shot with no subdir drilling. The pick becomes the
-  spawn dir and the `[empty_strip] command` (yazi by default) opens there in
-  that strip. `⌥j`/`⌥k` keep traversing strips. The list keys live in the
-  keymap as `[picker_keys]` (`down`, `up`, `pick`, `search`, `cancel`) and
-  `gwae keys` prints them.
-- **`gwae spawn` opens a plain shell and can take focus.** With no command
-  it opens a shell pane in the caller's directory (no typed line, no veil),
-  and `--focus` moves focus to the new pane. Panes get `GWAE_BIN`, the path
-  of the running gwae, so scripts call the matching binary.
-- **⌥d opens your explorer instead of a built-in picker.** It runs the
-  `[empty_strip] command` (plain `yazi` when unset and installed) as a
-  quarter-width column beside the focused pane, the same width empty strips
-  use. `examples/yazi/` routes yazi's openers through `gwae spawn` so files
-  open in a new pane beside yazi. The built-in spawn dir picker and its
-  ranking, history and deep search are gone; `agent_dir` and `--dir` still
-  set the starting directory.
-- **Run any program in an empty strip.** `[empty_strip] command = "..."`
-  runs that program (yazi, nvim, broot, a script) in a column when you land
-  on an empty strip. It gets
-  `GWAE_CWD_FILE` and `GWAE_CHOOSER_FILE`; when it exits, the path it wrote
-  (a file means its directory) becomes the spawn dir and `then` runs there
-  (`agent`, `shell`, `none` or any command, with `GWAE_PICKED` and
-  `GWAE_PICKED_DIR` set). `cwd` sets where it starts (`~` by default) and
-  `width` its column width while it runs (a quarter by default). See `examples/yazi-strip.toml`.
+- **Empty strips open a spawn dir picker.** gwae starts on an empty strip,
+  and landing on one opens a fixed square picker of ranked directories
+  already in search mode: type to
+  filter, `⌃j`/`⌃k` (or arrows, `⌃n`/`⌃p`, tab) move, `enter` picks in one
+  shot and `esc` dismisses. The pick becomes the spawn dir and the
+  `[empty_strip] command` (yazi by default when installed) opens there at
+  `[empty_strip] width`. The list keys live in `[picker_keys]` (`down`,
+  `up`, `pick`, `search`, `cancel`).
+- **Every chord is rebindable.** `[keys]` maps any chord to a named command
+  and `[option_glyphs]` maps the characters macOS types for Option chords to
+  keys so other layouts work. Both hot reload. `gwae keys` prints the
+  effective keymap, `gwae doctor` flags bad entries and help labels follow
+  rebinds.
+- **⌥d opens your explorer.** It runs the `[empty_strip] command` beside the
+  focused pane at the default column width. `cwd` sets where it starts (`~`
+  by default, `spawn` for the spawn dir). The program gets `GWAE_CWD_FILE`
+  and `GWAE_CHOOSER_FILE`; when it exits, the path it wrote becomes the
+  spawn dir and `then` runs there (`agent`, `shell`, `none` or any command,
+  with `GWAE_PICKED` and `GWAE_PICKED_DIR` set). See
+  `examples/yazi-strip.toml`.
+- **`gwae spawn`** opens a pane beside the focused one in the running gwae.
+  `gwae spawn -- <cmd>` execs the program directly with the caller's cwd and
+  env when it resolves on `PATH` (aliases and shell functions still go
+  through a typed shell line) and the pane closes when it exits. With no
+  command it opens a plain shell. `--focus` moves focus to the new pane and
+  `--width` sets its column width. Panes get `GWAE_BIN`, the path of the
+  running gwae. `examples/yazi/` routes yazi's openers through `gwae spawn`
+  so files open in a pane right next to yazi without stealing focus, and
+  Enter on a directory opens a shell pane there.
 - **Agent panes open instantly.** gwae keeps one agent running in a hidden
   pane (in the cwd a new agent would get) and hands it over on `⌥+;`, so
-  the agent UI is already drawn when the column appears. The next spare
-  warms 400ms later. If the spare is missing or its cwd or agent no longer
-  matches, the new pane stays blank until the agent takes the alt screen
-  (or 3s) instead of flashing the typed command. While it starts, a pane
-  with a matching agent, cwd and size shows a snapshot of a freshly started
-  agent, so holding `⌥+;` fills every new column at once. Set
-  `prewarm_agent = false` to skip the hidden agent.
+  the agent UI is already drawn when the column appears. While a pane
+  starts, a matching snapshot of a fresh agent is shown instead of a black
+  flash or the typed command. Set `prewarm_agent = false` to skip the hidden
+  agent.
+- The host terminal title follows the focused pane's `~`-relative cwd.
+- The `RLIMIT_NOFILE` soft limit is raised at startup so many panes can
+  spawn.
+
+### Changed
+- **Agents are just commands.** Harness detection, the `⌥+⇧+;` picker, and
+  agent pane tracking are gone. `⌥+;` opens a pane running the `agent` key
+  (renamed from `default_agent`), asking for it once when unset. Restored
+  sessions bring every pane back as a shell in its saved cwd, without
+  `--resume`.
+- Closing the last pane of a strip drops the strip and focuses the strip
+  above, unless it is the only strip.
+- `⌃+⇧+J/K` scrolls gwae's history in normal panes and is forwarded as the
+  real chord (CSI u) to alt-screen panes, so agent TUIs apply their own
+  scroll binding instead of recalling input history.
 
 ### Fixed
+- **Closing a pane no longer kills shared daemons it happened to start.**
+  Teardown used to SIGKILL every `ppid` descendant of the pane, so a
+  `setsid` daemon whose parent was still in the pane died with it (the
+  shared jcode server is exactly that shape). Reaping is now by session
+  (`getsid`): everything in the pane's session dies, while anything that
+  called `setsid` to start its own session is left alone, the same contract
+  tmux and screen keep.
 - **Holding `⌥+q` stops when released.** Queued repeats of the same chord
   are dropped after each kill, and a held kill never quits gwae through the
   last pane.
+- Spawned panes that draw an image lift the spawn veil as soon as the image
+  appears.
 
 ### Removed
 - **Agent status is gone.** The OSC 133 scan, the output-activity heuristic,
@@ -62,28 +87,6 @@ changelog, updated per PR). The format is based on
   status is no longer stored in reload/session data, so reloading into a
   pre-purge build starts panes fresh. Revert point: tag
   `pre-status-purge`.
-- **Agents are just commands typed into a shell.** Harness detection, the
-  `⌥+⇧+;` picker, and agent pane tracking are gone. `⌥+;` opens a shell and
-  types the `agent` key (renamed from `default_agent`), asking for it once
-  when unset. The first pane is a plain shell unless a startup command is
-  set. Restored sessions bring every pane back as a shell in its saved cwd,
-  without `--resume`. `⌃+⇧+J/K` always scrolls gwae's history.
-
-### Added
-- **`gwae spawn -- <cmd>`** opens a shell pane beside the focused one in the
-  running gwae and types the command into it. Focus stays where it was.
-
-### Fixed
-- **Closing a pane no longer kills shared daemons it happened to start.**
-  Teardown used to SIGKILL every `ppid` descendant of the pane, so a
-  `setsid` daemon whose parent was still in the pane died with it. The
-  shared jcode server is exactly that shape: the first jcode client to find
-  no server spawns one, so closing that pane dropped every other pane's
-  connection and they all "reloaded" onto a replacement. Reaping is now by
-  session (`getsid`): everything in the pane's session dies (foreground
-  work, `cmd &`, `nohup cmd &`, and orphans already reparented to init,
-  which the old walk missed), while anything that called `setsid` to start
-  its own session is left alone, the same contract tmux and screen keep.
 
 ## [1.9.0] - 2026-11-23
 
