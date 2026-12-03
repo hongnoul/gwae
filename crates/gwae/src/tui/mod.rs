@@ -46,8 +46,8 @@ mod input;
 #[cfg(unix)]
 pub(crate) use config_io::perform_reload;
 pub(crate) use input::{
-    alt_screen_scroll_chord, apply_native_option, focused_pane, handle_key, is_alt_modifier, layout_pane_count,
-    picker_paste_query, Cmd,
+    alt_screen_scroll_chord, apply_native_option, focused_pane, handle_key, is_alt_modifier,
+    layout_pane_count, picker_paste_query, Cmd,
 };
 
 mod platform;

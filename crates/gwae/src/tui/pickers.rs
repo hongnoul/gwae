@@ -316,7 +316,6 @@ pub(crate) fn draw_dir_picker(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     #[test]
     fn dir_picker_keeps_long_directory_matches_visible() {
