@@ -776,18 +776,25 @@ mod tests {
         while session_members(lpid).is_empty() && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        let find_daemon = || {
+            std::process::Command::new("pgrep")
+                .args(["-f", "^sleep 31$"])
+                .output()
+                .ok()
+                .and_then(|o| {
+                    String::from_utf8_lossy(&o.stdout)
+                        .lines()
+                        .next()
+                        .and_then(|l| l.trim().parse::<u32>().ok())
+                })
+        };
+        let mut daemon = find_daemon();
+        while daemon.is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            daemon = find_daemon();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
         let members = session_members(lpid);
-        let daemon = std::process::Command::new("pgrep")
-            .args(["-f", "^sleep 31$"])
-            .output()
-            .ok()
-            .and_then(|o| {
-                String::from_utf8_lossy(&o.stdout)
-                    .trim()
-                    .parse::<u32>()
-                    .ok()
-            });
         unsafe {
             libc::kill(-(lpid as libc::pid_t), libc::SIGKILL);
             if let Some(d) = daemon {

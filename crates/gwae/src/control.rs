@@ -1,3 +1,5 @@
+#![cfg_attr(not(unix), allow(dead_code))]
+
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::sync::OnceLock;
@@ -482,6 +484,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn socket_dir_ignores_tmpdir_and_honors_gwae_tmpdir() {
         let uid = unsafe { libc::getuid() };
@@ -501,6 +504,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_shared_socket_dir_is_refused() {
         use std::os::unix::fs::PermissionsExt;
